@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -20,7 +21,7 @@ import (
 // proxy's group can open, and answers one request per connection, a line
 // of JSON:
 //
-//	{"op":"hosts"}              a line of JSON: every exposed host's token hash
+//	{"op":"hosts"}              a line of JSON: every exposed host (see Exposed)
 //	{"op":"dial","host":"<h>"}  "OK" with a connection to h's box and port
 //	                            passed along (SCM_RIGHTS), or "ERR <reason>"
 //
@@ -55,7 +56,8 @@ func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, er
 
 func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) error {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	// A request is a short line; the proxy is not trusted with more.
+	line, err := bufio.NewReader(io.LimitReader(c, 1024)).ReadBytes('\n')
 	if err != nil {
 		return err
 	}
@@ -65,7 +67,7 @@ func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) erro
 	}
 	switch req.Op {
 	case "hosts":
-		return json.NewEncoder(c).Encode(t.tokens())
+		return json.NewEncoder(c).Encode(t.exposed())
 	case "dial":
 		tg, ok := t.Lookup(req.Host)
 		if !ok {
@@ -109,15 +111,15 @@ func brokerCall(ctx context.Context, sock string, req brokerRequest) (*net.UnixC
 	return c.(*net.UnixConn), nil
 }
 
-// fetchTokens asks the daemon for the exposed hosts' token hashes.
-func fetchTokens(sock string) (map[string]string, error) {
+// fetchHosts asks the daemon for the exposed hosts.
+func fetchHosts(sock string) (map[string]Exposed, error) {
 	c, err := brokerCall(context.Background(), sock, brokerRequest{Op: "hosts"})
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	var tokens map[string]string
-	return tokens, json.NewDecoder(c).Decode(&tokens)
+	var hosts map[string]Exposed
+	return hosts, json.NewDecoder(c).Decode(&hosts)
 }
 
 // dialBroker asks the daemon for a connection to host's box.

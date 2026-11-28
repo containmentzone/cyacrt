@@ -51,11 +51,18 @@ func listenVsock(port uint32) (int, error) {
 
 func serve(fd int, handle func(io.ReadWriteCloser)) error {
 	for {
-		conn, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
-		if err != nil {
+		// Non-blocking, so the runtime's poller waits on it, not a thread.
+		conn, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
+		switch err {
+		case nil:
+			go handle(os.NewFile(uintptr(conn), "vsock"))
+		case unix.EINTR, unix.ECONNABORTED, unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM:
+			// Out of descriptors or memory for now: wait for some to free
+			// up instead of taking the agent, and every session, down.
+			time.Sleep(100 * time.Millisecond)
+		default:
 			return err
 		}
-		go handle(os.NewFile(uintptr(conn), "vsock"))
 	}
 }
 

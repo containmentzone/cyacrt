@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/lease"
@@ -136,7 +138,7 @@ func TestCrossHost(t *testing.T) {
 	}))
 	defer box.Close()
 	sum := sha256.Sum256([]byte("tok"))
-	s := &Server{Domain: "boxes.example.com", tokens: map[string]string{"pi.b.boxes.example.com": hex.EncodeToString(sum[:])},
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}},
 		dial: func(ctx context.Context, host string) (net.Conn, error) {
 			if host != "pi.b.boxes.example.com" {
 				t.Errorf("dialed %q", host)
@@ -199,7 +201,7 @@ func TestCrossHost(t *testing.T) {
 
 func TestLoginCookie(t *testing.T) {
 	sum := sha256.Sum256([]byte("tok"))
-	s := &Server{Domain: "boxes.example.com", tokens: map[string]string{"pi.b.boxes.example.com": hex.EncodeToString(sum[:])}}
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}}}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest("GET", "https://pi.b.boxes.example.com"+loginPath+"?token=tok", nil))
 	c := w.Result().Cookies()
@@ -246,5 +248,41 @@ func TestBroker(t *testing.T) {
 	}
 	if _, err := dialBroker(context.Background(), sock, "nope.a.boxes.example.com"); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
 		t.Errorf("dialed a host that isn't exposed: %v", err)
+	}
+}
+
+// A broker request is one short line: a longer one is cut off unanswered.
+func TestBrokerLongRequest(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go ServeBroker(ln, &Table{}, nil)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go c.Write([]byte(strings.Repeat("x", 1<<20)))
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// Closed, or reset since the rest went unread; either way, no answer.
+	if b, _ := io.ReadAll(c); len(b) != 0 {
+		t.Errorf("got %q; want the connection closed", b)
+	}
+}
+
+// Hosts the daemon hasn't confirmed for a while aren't served, even if
+// it can't be reached to say otherwise.
+func TestStaleHosts(t *testing.T) {
+	s := &Server{Domain: "boxes.example.com", Broker: filepath.Join(t.TempDir(), "gone.sock"),
+		hosts: map[string]Exposed{"web.a.boxes.example.com": {TokenHash: "x", Port: 80}}, fresh: time.Now()}
+	if _, ok := s.lookup("web.a.boxes.example.com"); !ok {
+		t.Fatal("fresh host not served")
+	}
+	s.fresh = time.Now().Add(-staleAfter - time.Second)
+	if _, ok := s.lookup("web.a.boxes.example.com"); ok {
+		t.Error("stale host served")
 	}
 }

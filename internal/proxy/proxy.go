@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -144,16 +145,29 @@ func (t *Table) Lookup(host string) (Target, bool) {
 	return tg, ok
 }
 
-// tokens returns every exposed host's token hash.
-func (t *Table) tokens() map[string]string {
+// Exposed is what the proxy knows of an exposed host: its token hash,
+// and the port behind it, which keeps connections to an old port out of
+// the pool when it changes.
+type Exposed struct {
+	TokenHash string `json:"token_hash"`
+	Port      uint16 `json:"port"`
+}
+
+// exposed returns every exposed host.
+func (t *Table) exposed() map[string]Exposed {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	m := make(map[string]string, len(t.hosts))
+	m := make(map[string]Exposed, len(t.hosts))
 	for h, tg := range t.hosts {
-		m[h] = tg.TokenHash
+		m[h] = Exposed{TokenHash: tg.TokenHash, Port: tg.Addr.Port()}
 	}
 	return m
 }
+
+// staleAfter is how long the proxy trusts the hosts it last got from the
+// daemon: a few missed refreshes, so a token the daemon revoked can't
+// outlive a daemon that stopped answering.
+const staleAfter = 15 * time.Second
 
 // Server is the proxy. It runs as its own unprivileged user, on no box's
 // network: the daemon tells it the exposed hosts and hands it
@@ -163,9 +177,10 @@ type Server struct {
 	Broker string // the daemon's broker socket
 
 	refreshMu sync.Mutex
-	fetched   time.Time
+	tried     time.Time // last refresh
 	mu        sync.RWMutex
-	tokens    map[string]string // exposed hosts' token hashes, by lowercased host
+	fresh     time.Time          // last successful refresh
+	hosts     map[string]Exposed // by lowercased host
 
 	once      sync.Once
 	transport *http.Transport
@@ -181,13 +196,13 @@ func (s *Server) Refresh() error {
 }
 
 func (s *Server) refresh() error {
-	s.fetched = time.Now()
-	tokens, err := fetchTokens(s.Broker)
+	s.tried = time.Now()
+	hosts, err := fetchHosts(s.Broker)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.tokens = tokens
+	s.hosts, s.fresh = hosts, s.tried
 	s.mu.Unlock()
 	return nil
 }
@@ -246,16 +261,16 @@ func (s *Server) isRoot(host string) bool {
 	return hostname(host) == strings.ToLower(s.Domain)
 }
 
-// lookup returns host's token hash, if it is exposed. A host it doesn't
-// know may have been exposed since the last refresh, so it asks the
-// daemon again, at most once a second.
-func (s *Server) lookup(host string) (string, bool) {
+// lookup returns host, if it is exposed. A host it doesn't know may have
+// been exposed since the last refresh, so it asks the daemon again, at
+// most once a second.
+func (s *Server) lookup(host string) (Exposed, bool) {
 	host = hostname(host)
 	if h, ok := s.cached(host); ok || s.Broker == "" {
 		return h, ok
 	}
 	s.refreshMu.Lock()
-	if time.Since(s.fetched) > time.Second {
+	if time.Since(s.tried) > time.Second {
 		if err := s.refresh(); err != nil {
 			log.Printf("proxy: %v", err)
 		}
@@ -264,10 +279,13 @@ func (s *Server) lookup(host string) (string, bool) {
 	return s.cached(host)
 }
 
-func (s *Server) cached(host string) (string, bool) {
+func (s *Server) cached(host string) (Exposed, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	h, ok := s.tokens[host]
+	if s.Broker != "" && time.Since(s.fresh) > staleAfter {
+		return Exposed{}, false
+	}
+	h, ok := s.hosts[host]
 	return h, ok
 }
 
@@ -316,19 +334,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(splash)
 		return
 	}
-	hash, ok := s.lookup(r.Host)
+	h, ok := s.lookup(r.Host)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
 	if r.URL.Path == loginPath {
-		s.login(w, r, hash)
+		s.login(w, r, h.TokenHash)
 		return
 	}
 
 	tok, fromHeader := tokenFrom(r)
-	if !validToken(hash, tok) {
+	if !validToken(h.TokenHash, tok) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="cyac"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -345,8 +363,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp := &httputil.ReverseProxy{
 		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			// The transport asks the daemon for this host (see ServeBroker).
-			pr.SetURL(&url.URL{Scheme: "http", Host: hostname(pr.In.Host)})
+			// The transport asks the daemon for this host (see
+			// ServeBroker); the port only keys its connection pool.
+			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(hostname(pr.In.Host), strconv.Itoa(int(h.Port)))})
 			pr.Out.Host = pr.In.Host // apps see the public hostname
 			pr.SetXForwarded()
 			for k := range pr.Out.Header {
