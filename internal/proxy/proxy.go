@@ -184,8 +184,9 @@ type Server struct {
 
 	once      sync.Once
 	transport *http.Transport
-	// dial connects to an exposed host; the broker unless a test says.
-	dial func(ctx context.Context, host string) (net.Conn, error)
+	// dial connects to an exposed host's port; the broker unless a test
+	// says.
+	dial func(ctx context.Context, host string, port uint16) (net.Conn, error)
 }
 
 // Refresh fetches the exposed hosts from the daemon.
@@ -297,16 +298,22 @@ func (s *Server) boxTransport() *http.Transport {
 	s.once.Do(func() {
 		dial := s.dial
 		if dial == nil {
-			dial = func(ctx context.Context, host string) (net.Conn, error) { return dialBroker(ctx, s.Broker, host) }
+			dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+				return dialBroker(ctx, s.Broker, host, port)
+			}
 		}
 		s.transport = &http.Transport{
 			Proxy: nil, // never an outbound proxy from the environment
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
+				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
-				return dial(ctx, host)
+				p, err := strconv.ParseUint(port, 10, 16)
+				if err != nil {
+					return nil, err
+				}
+				return dial(ctx, host, uint16(p))
 			},
 			ResponseHeaderTimeout: time.Minute,
 			ExpectContinueTimeout: time.Second,
@@ -363,8 +370,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp := &httputil.ReverseProxy{
 		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			// The transport asks the daemon for this host (see
-			// ServeBroker); the port only keys its connection pool.
+			// The transport asks the daemon for this host and port (see
+			// ServeBroker), and the port keys its connection pool.
 			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(hostname(pr.In.Host), strconv.Itoa(int(h.Port)))})
 			pr.Out.Host = pr.In.Host // apps see the public hostname
 			pr.SetXForwarded()

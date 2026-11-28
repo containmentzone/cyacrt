@@ -22,8 +22,13 @@ import (
 // of JSON:
 //
 //	{"op":"hosts"}              a line of JSON: every exposed host (see Exposed)
-//	{"op":"dial","host":"<h>"}  "OK" with a connection to h's box and port
-//	                            passed along (SCM_RIGHTS), or "ERR <reason>"
+//	{"op":"dial","host":"<h>","port":<p>}
+//	                            "OK" with a connection to h's box and port
+//	                            passed along (SCM_RIGHTS), or "ERR <reason>";
+//	                            p is the port the proxy last heard of, and a
+//	                            host whose port has changed since is refused,
+//	                            so a connection never lands in the proxy's
+//	                            pool under another port's key
 //
 // The daemon opens the connection from inside the box (see
 // driver.Runtime.Dial) and hands it over; it never carries the traffic.
@@ -35,6 +40,7 @@ const DefaultBroker = "/run/cyac/proxy.sock"
 type brokerRequest struct {
 	Op   string `json:"op"`
 	Host string `json:"host,omitempty"`
+	Port uint16 `json:"port,omitempty"`
 }
 
 // ServeBroker answers the proxy on ln from t, opening connections with
@@ -72,6 +78,10 @@ func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) erro
 		tg, ok := t.Lookup(req.Host)
 		if !ok {
 			_, err := fmt.Fprintf(c, "ERR %s isn't exposed\n", req.Host)
+			return err
+		}
+		if tg.Addr.Port() != req.Port {
+			_, err := fmt.Fprintf(c, "ERR %s is on port %d now, not %d\n", req.Host, tg.Addr.Port(), req.Port)
 			return err
 		}
 		conn, err := dial(tg)
@@ -122,9 +132,9 @@ func fetchHosts(sock string) (map[string]Exposed, error) {
 	return hosts, json.NewDecoder(c).Decode(&hosts)
 }
 
-// dialBroker asks the daemon for a connection to host's box.
-func dialBroker(ctx context.Context, sock, host string) (net.Conn, error) {
-	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Host: host})
+// dialBroker asks the daemon for a connection to host's box, on port.
+func dialBroker(ctx context.Context, sock, host string, port uint16) (net.Conn, error) {
+	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Host: host, Port: port})
 	if err != nil {
 		return nil, err
 	}
