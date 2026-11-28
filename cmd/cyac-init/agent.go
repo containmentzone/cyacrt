@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
@@ -19,24 +23,84 @@ import (
 
 // serveAgent runs commands for the daemon, which reaches it through
 // the VMM's vsock device (see agent.Exec for the protocol). Commands
-// run as root; the daemon wraps them in runuser for the login user.
+// run as root; the daemon wraps them in runuser for the login user. It
+// also forwards the proxy's connections to TCP ports in the VM.
 func serveAgent() error {
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	fwd, err := listenVsock(agent.ForwardPort)
 	if err != nil {
-		return fmt.Errorf("vsock: %w", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: agent.Port}); err != nil {
-		return fmt.Errorf("vsock bind: %w", err)
-	}
-	if err := unix.Listen(fd, 16); err != nil {
 		return err
 	}
+	go func() { fatal(serve(fwd, forward)) }()
+	execs, err := listenVsock(agent.Port)
+	if err != nil {
+		return err
+	}
+	return serve(execs, session)
+}
+
+func listenVsock(port uint32) (int, error) {
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, fmt.Errorf("vsock: %w", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port}); err != nil {
+		return 0, fmt.Errorf("vsock bind: %w", err)
+	}
+	return fd, unix.Listen(fd, 64)
+}
+
+func serve(fd int, handle func(io.ReadWriteCloser)) error {
 	for {
 		conn, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
 		if err != nil {
 			return err
 		}
-		go session(os.NewFile(uintptr(conn), "vsock"))
+		go handle(os.NewFile(uintptr(conn), "vsock"))
+	}
+}
+
+// forward connects the host to a TCP address in the VM (see
+// agent.DialTCP): the first line names it, the answer is OK or ERR, and
+// after that bytes pass both ways until both sides are done.
+func forward(conn io.ReadWriteCloser) {
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return
+	}
+	addr, err := netip.ParseAddrPort(strings.TrimSpace(line))
+	if err != nil {
+		fmt.Fprintf(conn, "ERR %v\n", err)
+		return
+	}
+	app, err := net.DialTimeout("tcp", addr.String(), 5*time.Second)
+	if err != nil {
+		fmt.Fprintf(conn, "ERR %v\n", err)
+		return
+	}
+	defer app.Close()
+	if _, err := io.WriteString(conn, "OK\n"); err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		io.Copy(app, r)
+		closeWrite(app)
+		close(done)
+	}()
+	io.Copy(conn, app)
+	closeWrite(conn)
+	<-done
+}
+
+// closeWrite says "no more data" to the other side but keeps reading.
+func closeWrite(c any) {
+	switch c := c.(type) {
+	case interface{ CloseWrite() error }:
+		c.CloseWrite()
+	case *os.File:
+		unix.Shutdown(int(c.Fd()), unix.SHUT_WR)
 	}
 }
 

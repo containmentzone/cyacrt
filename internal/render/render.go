@@ -205,19 +205,18 @@ func hostForward(g *conf.Gateway, hostIf string) string {
 	return b.String()
 }
 
-// Network is the plan for cynetwork@<n>: the bridge with the host on .2,
-// a host firewall that lets members answer the host (the proxy) and
-// reach nothing on it, and the leg into the gateway (.1), if there is one. If it comes
+// Network is the plan for cynetwork@<n>: the bridge, which the host has
+// no address on (the proxy reaches boxes from inside them, see
+// driver.Runtime.Dial), a host firewall in case it gets one anyway, and
+// the leg into the gateway (.1), if there is one. If it comes
 // back while boxes and services on it kept running, it puts their ports,
 // which outlive the bridge, back on it.
 func Network(c *conf.Config, n *conf.Network) Plan {
 	var p Plan
 	br := Bridge(n)
-	// A fixed MAC: a bridge without one takes its lowest port's, so it
-	// would change whenever a service's leg comes or goes, and every
-	// box's ARP entry for the host on .2 (the proxy) would go stale with it.
-	p.up("ip", "link", "add", br, "address", MAC(n.Host()), "type", "bridge")
-	p.up("ip", "addr", "add", netip.PrefixFrom(n.Host(), 24).String(), "dev", br)
+	p.up("ip", "link", "add", br, "type", "bridge")
+	// Not even an IPv6 link-local address: the host isn't on the network.
+	p.up("ip", "link", "set", br, "addrgenmode", "none")
 	p.up("ip", "link", "set", br, "up")
 	// Down deletes the bridge first, so its ports, which may outlive it,
 	// never sit on it without the host firewall below. Off it, their own
@@ -225,7 +224,6 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 	p.down("ip", "link", "del", br)
 	p.nft("inet", "cyn-"+n.Name, fmt.Sprintf(`	chain input {
 		type filter hook input priority 0; policy accept;
-		iifname %[1]q ct state established,related accept
 		iifname %[1]q drop
 	}
 	chain forward {

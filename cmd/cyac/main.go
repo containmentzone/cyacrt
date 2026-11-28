@@ -1,5 +1,6 @@
-// Command cyac is both the daemon (`cyac daemon`), which owns the state
-// directory and serves the proxy, and the CLI, which talks to the daemon
+// Command cyac is the daemon (`cyac daemon`), which owns the state
+// directory, the proxy (`cyac proxy`), which runs unprivileged and gets
+// what it needs from the daemon, and the CLI, which talks to the daemon
 // over a unix socket.
 package main
 
@@ -71,11 +72,15 @@ const usage = `usage: cyac <command> [args]
                                 start or stop one object (a box or service
                                 runs in the foreground)
 
-  daemon --domain <root domain> [--acme-email <e>] [--group <g>]
-         [--local-ca | --ca-cert <pem> --ca-key <pem>]
-                                the proxy serves :80 and :443 with Let's Encrypt,
-                                or with a local CA (offline hosts; http://<root>/ca.crt);
-                                --group lets that group use the socket, like docker's
+  daemon --domain <root domain> [--group <g>] [--proxy-group <g>]
+                                serves the API; --group lets that group use the
+                                socket, like docker's; --proxy-group lets the
+                                proxy's group use the broker socket
+  proxy --domain <root domain> [--acme-email <e>]
+        [--local-ca | --ca-cert <pem> --ca-key <pem>]
+                                serves :80 and :443 with Let's Encrypt, or with a
+                                local CA (offline hosts; http://<root>/ca.crt);
+                                runs unprivileged and reaches boxes through the daemon
 
 Boxes, networks, gateways and services are files in /var/lib/cyac/conf
 (see cyac-generator); write them by hand for now, then systemctl daemon-reload.
@@ -98,6 +103,8 @@ func main() {
 	switch cmd {
 	case "daemon":
 		err = daemon(socket, args)
+	case "proxy":
+		err = serveProxy(args)
 	case "agent-exec":
 		// Internal: the daemon runs this on a pty to exec into a VM.
 		if len(args) < 2 {
@@ -286,33 +293,20 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 	return nil
 }
 
-// daemon owns the state directory: it serves the API on the unix socket
-// and the proxy on the network.
+// daemon owns the state directory: it serves the API on the unix socket,
+// and the proxy its routes and connections to boxes on the broker
+// socket (see proxy.ServeBroker).
 func daemon(socket string, args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	domain := fs.String("domain", "", "proxy: root domain; box b's port p answers at p.b.<domain> (required)")
-	email := fs.String("acme-email", "", "proxy: contact address for Let's Encrypt")
+	domain := fs.String("domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
 	group := fs.String("group", "", "let this group use the API socket, like the docker group (root only if empty)")
-	localCA := fs.Bool("local-ca", false, "proxy: issue certificates from a local CA in $CYAC_DIR/ca, made on first start, instead of Let's Encrypt")
-	caCert := fs.String("ca-cert", "", "proxy: local CA certificate (PEM); with --ca-key, use this CA instead of making one")
-	caKey := fs.String("ca-key", "", "proxy: local CA private key (PEM)")
+	proxyGroup := fs.String("proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
+	broker := fs.String("broker", proxy.DefaultBroker, "the broker socket")
 	parse(fs, args, 0)
-	*domain = strings.TrimSuffix(strings.ToLower(*domain), ".")
-	if !validDomain.MatchString(*domain) {
-		return fmt.Errorf("--domain must be a domain name like boxes.example.com, not %q", *domain)
+	if err := checkDomain(domain); err != nil {
+		return err
 	}
-
-	// systemd's journal adds its own timestamps.
-	opts := &slog.HandlerOptions{}
-	if os.Getenv("JOURNAL_STREAM") != "" {
-		opts.ReplaceAttr = func(_ []string, a slog.Attr) slog.Attr {
-			if a.Key == slog.TimeKey {
-				return slog.Attr{}
-			}
-			return a
-		}
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
+	setupLog()
 
 	dir := env("CYAC_DIR", "/var/lib/cyac")
 	rts, err := runtimes(dir)
@@ -324,29 +318,78 @@ func daemon(socket string, args []string) error {
 	}
 	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", conf.Dir, "socket", socket)
 	routes := filepath.Join(dir, "routes")
-	px := &proxy.Server{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Domain: *domain}
-	if err := px.Reload(); err != nil {
+	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Domain: *domain}
+	if err := table.Reload(); err != nil {
 		return err
 	}
 	// Boxes come and go with their units and their files; pick that up.
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			if err := px.Reload(); err != nil {
-				slog.Error("proxy reload", "err", err)
+			if err := table.Reload(); err != nil {
+				slog.Error("routes reload", "err", err)
 			}
 		}
 	}()
+	rn := &run.Runner{State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
 
 	ln, err := listenUnix(socket, *group)
 	if err != nil {
 		return err
 	}
 	srv := &server.Server{
-		Conf: conf.Dir, Leases: px.Leases, Routes: routes, Domain: *domain, RoutesChanged: px.Reload,
-		Run: &run.Runner{State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts},
+		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Run: rn,
 	}
 	slog.Info("API listening", "socket", socket)
 	go func() { log.Fatal(http.Serve(ln, srv.Handler())) }()
+
+	bl, err := listenUnix(*broker, *proxyGroup)
+	if err != nil {
+		return err
+	}
+	slog.Info("proxy broker listening", "socket", *broker)
+	go func() {
+		log.Fatal(proxy.ServeBroker(bl.(*net.UnixListener), table, func(t proxy.Target) (net.Conn, error) {
+			return rn.Dial(t.Box, t.Addr)
+		}))
+	}()
+
+	// Boxes are their units' business; they outlive the daemon.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	slog.Info("exiting", "signal", <-sigs)
+	return nil
+}
+
+// serveProxy is the proxy: :80 and :443 for the exposed hosts, which it
+// learns from the daemon, as it does connections to their boxes (see
+// proxy.ServeBroker). It needs nothing of the host but those ports, the
+// broker socket and its own state dir for certificates.
+func serveProxy(args []string) error {
+	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
+	domain := fs.String("domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
+	email := fs.String("acme-email", "", "contact address for Let's Encrypt")
+	localCA := fs.Bool("local-ca", false, "issue certificates from a local CA in <state>/ca, made on first start, instead of Let's Encrypt")
+	caCert := fs.String("ca-cert", "", "local CA certificate (PEM); with --ca-key, use this CA instead of making one")
+	caKey := fs.String("ca-key", "", "local CA private key (PEM)")
+	broker := fs.String("broker", proxy.DefaultBroker, "the daemon's broker socket")
+	state := fs.String("state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates are kept")
+	parse(fs, args, 0)
+	if err := checkDomain(domain); err != nil {
+		return err
+	}
+	setupLog()
+
+	px := &proxy.Server{Domain: *domain, Broker: *broker}
+	if err := px.Refresh(); err != nil {
+		slog.Warn("no routes from the daemon yet", "err", err)
+	}
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			if err := px.Refresh(); err != nil {
+				slog.Error("routes", "err", err)
+			}
+		}
+	}()
 
 	// Certificates are only issued on demand, during the first TLS
 	// handshake for an exposed host; HostPolicy refuses every other name.
@@ -354,13 +397,14 @@ func daemon(socket string, args []string) error {
 	var http80 http.Handler
 	if *localCA || *caCert != "" || *caKey != "" {
 		var ca *localca.CA
+		var err error
 		if *caCert != "" || *caKey != "" {
 			if *caCert == "" || *caKey == "" {
 				return errors.New("--ca-cert and --ca-key go together")
 			}
 			ca, err = localca.Load(*caCert, *caKey)
 		} else {
-			ca, err = localca.LoadOrCreate(filepath.Join(dir, "ca"), *domain)
+			ca, err = localca.LoadOrCreate(filepath.Join(*state, "ca"), *domain)
 		}
 		if err != nil {
 			return err
@@ -376,21 +420,38 @@ func daemon(socket string, args []string) error {
 			Prompt:     autocert.AcceptTOS,
 			Email:      *email,
 			HostPolicy: px.HostPolicy,
-			Cache:      autocert.DirCache(filepath.Join(dir, "acme")),
+			Cache:      autocert.DirCache(filepath.Join(*state, "acme")),
 		}
 		https.TLSConfig = m.TLSConfig()
 		// :80 answers ACME challenges and redirects everything else to HTTPS.
 		http80 = m.HTTPHandler(nil)
 	}
 	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
-	slog.Info("proxy listening", "domain", *domain, "http", ":80", "https", ":443")
-	go func() { log.Fatal(https.ListenAndServeTLS("", "")) }()
+	slog.Info("proxy listening", "version", version, "domain", *domain, "http", ":80", "https", ":443", "broker", *broker)
+	return https.ListenAndServeTLS("", "")
+}
 
-	// Boxes are their units' business; they outlive the daemon.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
-	slog.Info("exiting", "signal", <-sigs)
+func checkDomain(domain *string) error {
+	*domain = strings.TrimSuffix(strings.ToLower(*domain), ".")
+	if !validDomain.MatchString(*domain) {
+		return fmt.Errorf("--domain must be a domain name like boxes.example.com, not %q", *domain)
+	}
 	return nil
+}
+
+// setupLog logs to stderr, without timestamps under systemd, whose
+// journal adds its own.
+func setupLog() {
+	opts := &slog.HandlerOptions{}
+	if os.Getenv("JOURNAL_STREAM") != "" {
+		opts.ReplaceAttr = func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
 }
 
 // caHandler serves the local CA certificate at http://<domain>/ca.crt and

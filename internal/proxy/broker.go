@@ -1,0 +1,156 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// The broker is how the proxy, which runs unprivileged and on no box's
+// network, reaches boxes: the daemon listens on a unix socket only the
+// proxy's group can open, and answers one request per connection, a line
+// of JSON:
+//
+//	{"op":"hosts"}              a line of JSON: every exposed host's token hash
+//	{"op":"dial","host":"<h>"}  "OK" with a connection to h's box and port
+//	                            passed along (SCM_RIGHTS), or "ERR <reason>"
+//
+// The daemon opens the connection from inside the box (see
+// driver.Runtime.Dial) and hands it over; it never carries the traffic.
+// The proxy can only name hosts, so it reaches exposed ports and nothing
+// else, not the VMs' exec agents either.
+// DefaultBroker is where the daemon serves the proxy.
+const DefaultBroker = "/run/cyac/proxy.sock"
+
+type brokerRequest struct {
+	Op   string `json:"op"`
+	Host string `json:"host,omitempty"`
+}
+
+// ServeBroker answers the proxy on ln from t, opening connections with
+// dial.
+func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, error)) error {
+	for {
+		c, err := ln.AcceptUnix()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer c.Close()
+			if err := broker(c, t, dial); err != nil {
+				slog.Warn("proxy broker", "err", err)
+			}
+		}()
+	}
+}
+
+func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) error {
+	c.SetDeadline(time.Now().Add(30 * time.Second))
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var req brokerRequest
+	if err := json.Unmarshal(line, &req); err != nil {
+		return err
+	}
+	switch req.Op {
+	case "hosts":
+		return json.NewEncoder(c).Encode(t.tokens())
+	case "dial":
+		tg, ok := t.Lookup(req.Host)
+		if !ok {
+			_, err := fmt.Fprintf(c, "ERR %s isn't exposed\n", req.Host)
+			return err
+		}
+		conn, err := dial(tg)
+		if err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			return fmt.Errorf("%s: %w", req.Host, err)
+		}
+		defer conn.Close()
+		f, err := conn.(interface{ File() (*os.File, error) }).File()
+		if err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			return err
+		}
+		defer f.Close()
+		_, _, err = c.WriteMsgUnix([]byte("OK\n"), unix.UnixRights(int(f.Fd())), nil)
+		return err
+	default:
+		return fmt.Errorf("unknown request %q", req.Op)
+	}
+}
+
+func brokerCall(ctx context.Context, sock string, req brokerRequest) (*net.UnixConn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	c.SetDeadline(deadline)
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c.(*net.UnixConn), nil
+}
+
+// fetchTokens asks the daemon for the exposed hosts' token hashes.
+func fetchTokens(sock string) (map[string]string, error) {
+	c, err := brokerCall(context.Background(), sock, brokerRequest{Op: "hosts"})
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	var tokens map[string]string
+	return tokens, json.NewDecoder(c).Decode(&tokens)
+}
+
+// dialBroker asks the daemon for a connection to host's box.
+func dialBroker(ctx context.Context, sock, host string) (net.Conn, error) {
+	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Host: host})
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	buf, oob := make([]byte, 512), make([]byte, unix.CmsgSpace(4))
+	n, oobn, _, _, err := c.ReadMsgUnix(buf, oob)
+	if err != nil {
+		return nil, err
+	}
+	var fds []int
+	if msgs, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
+		for _, m := range msgs {
+			if rights, err := unix.ParseUnixRights(&m); err == nil {
+				fds = append(fds, rights...)
+			}
+		}
+	}
+	files := make([]*os.File, len(fds))
+	for i, fd := range fds {
+		files[i] = os.NewFile(uintptr(fd), host)
+		defer files[i].Close()
+	}
+	line := strings.TrimSpace(string(buf[:n]))
+	if line != "OK" || len(files) != 1 {
+		if r, ok := strings.CutPrefix(line, "ERR "); ok {
+			return nil, errors.New(r)
+		}
+		return nil, fmt.Errorf("broker answered %q with %d fds", line, len(files))
+	}
+	return net.FileConn(files[0]) // its own copy of the fd
+}

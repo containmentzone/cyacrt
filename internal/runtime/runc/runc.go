@@ -10,7 +10,10 @@ package runc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,6 +160,16 @@ func (r Runtime) Cleanup(m *driver.Machine) {
 	r.run("delete", "--force", containerID(m))
 	sh.Run("umount", rootfs(m))
 	sh.Run("umount", dataDir(m))
+}
+
+// Dial connects from the box's netns. Not under gVisor: its netstack
+// takes eth0's address over, so the host side of the netns has nothing
+// to connect to.
+func (r Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
+	if r.GVisor {
+		return nil, errors.New("a box under runsc can't be reached from the host")
+	}
+	return driver.DialIn(m.Link.Netns, addr)
 }
 
 func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {

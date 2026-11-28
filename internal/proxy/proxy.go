@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,26 +73,19 @@ func Host(name, box, domain string) string {
 	return strings.ToLower(name + "." + box + "." + domain)
 }
 
-type target struct {
-	IP        netip.Addr
-	Port      int
+// Target is where an exposed host goes: a port on a box's own address,
+// and the hash of the host's token.
+type Target struct {
+	Box       string
+	Addr      netip.AddrPort
 	TokenHash string
 }
 
-// transport reaches boxes on their networks. Boxes are local, so connecting is
-// quick or not happening; a box gets a minute to start answering, and
-// once it does, bodies (uploads, streams, websockets) take as long as
-// they take.
-var transport = &http.Transport{
-	Proxy:                 nil, // never an outbound proxy from the environment
-	DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-	ResponseHeaderTimeout: time.Minute,
-	ExpectContinueTimeout: time.Second,
-	IdleConnTimeout:       90 * time.Second,
-	MaxIdleConnsPerHost:   16,
-}
-
-type Server struct {
+// Table is the daemon's list of exposed hosts, from the routes, the conf
+// and the leases. The proxy only ever sees the hosts and their token
+// hashes, and reaches a box by asking the daemon for a host (see
+// ServeBroker), so it can't reach anything that isn't exposed.
+type Table struct {
 	Conf   string // conf dir: where boxes come from
 	Leases string // lease dir: where their addresses come from (see package lease)
 	Routes string // route dir (see SaveRoute)
@@ -102,29 +94,29 @@ type Server struct {
 
 	reloadMu sync.Mutex // one Reload at a time, so an older read can't publish last
 	mu       sync.RWMutex
-	routes   map[string]target // by lowercased host
+	hosts    map[string]Target // by lowercased host
 }
 
-// Reload rebuilds the route table from the routes and the conf. A route
-// whose box is gone from the conf is kept on disk but not served.
-func (s *Server) Reload() error {
-	s.reloadMu.Lock()
-	defer s.reloadMu.Unlock()
-	c, _, err := conf.Load(s.Conf)
+// Reload rebuilds the table from the routes and the conf. A route whose
+// box is gone from the conf is kept on disk but not served.
+func (t *Table) Reload() error {
+	t.reloadMu.Lock()
+	defer t.reloadMu.Unlock()
+	c, _, err := conf.Load(t.Conf)
 	if err != nil {
 		return err
 	}
-	if err := lease.Read(s.Leases, c); err != nil {
+	if err := lease.Read(t.Leases, c); err != nil {
 		return err
 	}
-	saved, err := LoadRoutes(s.Routes)
+	saved, err := LoadRoutes(t.Routes)
 	if err != nil {
 		return err
 	}
-	routes := map[string]target{}
+	hosts := map[string]Target{}
 	for name, r := range saved {
 		b := c.Boxes[name]
-		if b == nil {
+		if b == nil || !b.Address.IsValid() { // gone, or never started
 			continue
 		}
 		for pname, port := range r.Ports {
@@ -133,14 +125,69 @@ func (s *Server) Reload() error {
 				continue
 			}
 			sum := sha256.Sum256([]byte(tok))
-			if !b.Address.IsValid() {
-				continue // never started, so not reachable either
+			hosts[Host(pname, name, t.Domain)] = Target{
+				Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port)), TokenHash: hex.EncodeToString(sum[:]),
 			}
-			routes[Host(pname, name, s.Domain)] = target{IP: b.Address, Port: port, TokenHash: hex.EncodeToString(sum[:])}
 		}
 	}
+	t.mu.Lock()
+	t.hosts = hosts
+	t.mu.Unlock()
+	return nil
+}
+
+// Lookup returns where host goes, if it is exposed.
+func (t *Table) Lookup(host string) (Target, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	tg, ok := t.hosts[hostname(host)]
+	return tg, ok
+}
+
+// tokens returns every exposed host's token hash.
+func (t *Table) tokens() map[string]string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	m := make(map[string]string, len(t.hosts))
+	for h, tg := range t.hosts {
+		m[h] = tg.TokenHash
+	}
+	return m
+}
+
+// Server is the proxy. It runs as its own unprivileged user, on no box's
+// network: the daemon tells it the exposed hosts and hands it
+// connections to them (see ServeBroker).
+type Server struct {
+	Domain string // the root domain
+	Broker string // the daemon's broker socket
+
+	refreshMu sync.Mutex
+	fetched   time.Time
+	mu        sync.RWMutex
+	tokens    map[string]string // exposed hosts' token hashes, by lowercased host
+
+	once      sync.Once
+	transport *http.Transport
+	// dial connects to an exposed host; the broker unless a test says.
+	dial func(ctx context.Context, host string) (net.Conn, error)
+}
+
+// Refresh fetches the exposed hosts from the daemon.
+func (s *Server) Refresh() error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	return s.refresh()
+}
+
+func (s *Server) refresh() error {
+	s.fetched = time.Now()
+	tokens, err := fetchTokens(s.Broker)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
-	s.routes = routes
+	s.tokens = tokens
 	s.mu.Unlock()
 	return nil
 }
@@ -199,12 +246,57 @@ func (s *Server) isRoot(host string) bool {
 	return hostname(host) == strings.ToLower(s.Domain)
 }
 
-func (s *Server) lookup(host string) (target, bool) {
+// lookup returns host's token hash, if it is exposed. A host it doesn't
+// know may have been exposed since the last refresh, so it asks the
+// daemon again, at most once a second.
+func (s *Server) lookup(host string) (string, bool) {
 	host = hostname(host)
+	if h, ok := s.cached(host); ok || s.Broker == "" {
+		return h, ok
+	}
+	s.refreshMu.Lock()
+	if time.Since(s.fetched) > time.Second {
+		if err := s.refresh(); err != nil {
+			log.Printf("proxy: %v", err)
+		}
+	}
+	s.refreshMu.Unlock()
+	return s.cached(host)
+}
+
+func (s *Server) cached(host string) (string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	t, ok := s.routes[host]
-	return t, ok
+	h, ok := s.tokens[host]
+	return h, ok
+}
+
+// boxTransport reaches boxes through connections the daemon opens. Boxes
+// are local, so connecting is quick or not happening; a box gets a
+// minute to start answering, and once it does, bodies (uploads, streams,
+// websockets) take as long as they take.
+func (s *Server) boxTransport() *http.Transport {
+	s.once.Do(func() {
+		dial := s.dial
+		if dial == nil {
+			dial = func(ctx context.Context, host string) (net.Conn, error) { return dialBroker(ctx, s.Broker, host) }
+		}
+		s.transport = &http.Transport{
+			Proxy: nil, // never an outbound proxy from the environment
+			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				host, _, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				return dial(ctx, host)
+			},
+			ResponseHeaderTimeout: time.Minute,
+			ExpectContinueTimeout: time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   16,
+		}
+	})
+	return s.transport
 }
 
 // HostPolicy only lets ACME issue certificates for the root domain and
@@ -224,19 +316,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(splash)
 		return
 	}
-	t, ok := s.lookup(r.Host)
+	hash, ok := s.lookup(r.Host)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
 	if r.URL.Path == loginPath {
-		s.login(w, r, t)
+		s.login(w, r, hash)
 		return
 	}
 
 	tok, fromHeader := tokenFrom(r)
-	if !validToken(t.TokenHash, tok) {
+	if !validToken(hash, tok) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="cyac"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -251,9 +343,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rp := &httputil.ReverseProxy{
-		Transport: transport,
+		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(t.IP.String(), strconv.Itoa(t.Port))})
+			// The transport asks the daemon for this host (see ServeBroker).
+			pr.SetURL(&url.URL{Scheme: "http", Host: hostname(pr.In.Host)})
 			pr.Out.Host = pr.In.Host // apps see the public hostname
 			pr.SetXForwarded()
 			for k := range pr.Out.Header {
@@ -286,9 +379,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // login trades ?token= for a cookie so browsers don't need basic auth.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, t target) {
+func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
 	tok := r.URL.Query().Get("token")
-	if !validToken(t.TokenHash, tok) {
+	if !validToken(hash, tok) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

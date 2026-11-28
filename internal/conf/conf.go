@@ -44,8 +44,8 @@ var Kinds = []string{KindGateway, KindNetwork, KindService, KindBox}
 //
 //	10.42.255.<2*Index>/31       a service's link to its gateway
 //
-// and in each network, .1 is the gateway, .2 the host, and .3 to .254 its
-// services and boxes, from one pool. Nobody picks these numbers: package
+// and in each network, .1 is the gateway, .2 is unused (the host is on no
+// network), and .3 to .254 are its services and boxes, from one pool. Nobody picks these numbers: package
 // lease hands them out by kind and name,
 // before anything renders, since boxes and services find each other by
 // name in DNS and only need the numbers to be unique and to stay put.
@@ -70,10 +70,8 @@ func (n *Network) Prefix() netip.Prefix {
 	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 42, byte(n.Index), 0}), 24)
 }
 
-// Router is the gateway's leg (.1), where its resolver answers; Host is
-// the host's address, which the proxy dials from (.2).
+// Router is the gateway's leg (.1), where its resolver answers.
 func (n *Network) Router() netip.Addr { return n.Addr(1) }
-func (n *Network) Host() netip.Addr   { return n.Addr(2) }
 
 // Addr is the address in the network that ends in last.
 func (n *Network) Addr(last byte) netip.Addr {

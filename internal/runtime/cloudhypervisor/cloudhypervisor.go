@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,6 +165,11 @@ func (Runtime) Stop(m *driver.Machine) error {
 
 // Command runs args through the guest's agent, by running "cyac
 // agent-exec" (agent.Run) on the daemon's pty.
+// Dial goes through the agent in the VM (see agent.DialTCP).
+func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
+	return agent.DialTCP(vsock(m), addr)
+}
+
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	self, err := os.Executable()
 	if err != nil {

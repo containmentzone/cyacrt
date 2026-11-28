@@ -186,11 +186,12 @@ like boxes, they never fall back on their own. `CYAC_RUNTIME` (and
 `services.cyac.defaultRuntime`) only sets the default for boxes.
 
 **Networking.** Each network is a bridge, `cyn<number>`, with the gateway's
-leg on `.1`, the host on `.2`, and its services and boxes anywhere from
-`.3` to `.254`, from one pool. Every port on the bridge is pinned by nftables to its machine's MAC and IPv4 address, so a
+leg on `.1` and its services and boxes anywhere from `.3` to `.254`,
+from one pool. The host has no address on it, not even an IPv6
+link-local one, and drops anything that reaches it there anyway. Every port on the bridge is pinned by nftables to its machine's MAC and IPv4 address, so a
 box can't take another's address, and a box's address is its identity.
-The host only answers DNS on `.2` and forwards nothing between the bridge
-and anything else; the only ways out are the ones the network attaches.
+The host forwards nothing between the bridge and anything else; the only
+ways out are the ones the network attaches.
 Networks are IPv4-only: boxes get no IPv6 address at all, not even
 link-local.
 
@@ -202,7 +203,7 @@ masquerades out of its default route (or only `Uplink=`). A WireGuard
 gateway's interface is created in the host netns, so its encrypted
 packets use the host's routes, then moved into the gateway, where the
 tunnel is the only route. A network without a gateway is sealed: its boxes
-reach each other, its services and the proxy, and nothing else.
+reach each other and its services, and nothing else.
 
 A service gets a netns with a leg on every network that attaches it, on
 an address from that network's pool, and a /31 into its own gateway in `10.42.255.0/24`
@@ -211,8 +212,8 @@ reach the service but never route through it. `Secret=` files reach the
 container through the unit's `LoadCredential=`, at `/run/secrets/<NAME>`;
 cyac itself never reads them.
 
-**DNS.** `cydns@<network>.socket` listens on the network's `.2`, and
-`cyac dns` answers for `<name>.cyac.internal` (boxes search that zone, so
+**DNS.** `cydns@<gateway>` runs `cyac dns` unprivileged in the gateway's
+netns, where boxes reach it on their network's `.1`, and it answers for `<name>.cyac.internal` (boxes search that zone, so
 `<name>` works too) from the conf files, for the network's boxes and the
 services it attaches; every network has its own resolver, so a service on
 several networks resolves to its address in each. The older
@@ -221,12 +222,21 @@ network's gateway, to its `DNS=` or 1.1.1.1, so a box can only resolve what
 its packets could reach. A sealed network gets no answers for outside
 names.
 
-**Proxy.** The daemon's proxy is an `httputil.ReverseProxy` on :80 and
-:443. `cyac expose <box> [<name>=<port>...]` exposes named ports of a box, each
+**Proxy.** `cyac proxy` is an `httputil.ReverseProxy` on :80 and :443. It
+runs as its own unprivileged user and is on no box's network: it learns
+the exposed hosts and their token hashes from the daemon, over a second
+unix socket (`/run/cyac/proxy.sock`, for the proxy's group only), and asks
+the daemon there for a connection to a host. The daemon opens it from
+inside the box, through cyac-init's agent on vsock in a VM or from the
+box's netns under runc, and passes the socket over (`SCM_RIGHTS`), so it
+never carries the traffic and the proxy can't reach anything but exposed
+ports. A box under runsc can't be reached this way: gVisor takes eth0's
+address over, so there is nothing to connect to from the host side. `cyac expose <box> [<name>=<port>...]` exposes named ports of a box, each
 at `<name>.<box>.<root domain>`; the bare `<box>.<root domain>` serves
 nothing. On top of those it exposes the image's default ports, from labels
 `cyac.nullvoid.space/expose.<name>=<port>`, read when the disk is seeded; a port given on the command line wins over a label of the
-same name. The root domain is the daemon's required `--domain`, and one
+same name. The root domain is the required `--domain` of both the daemon
+and the proxy, and one
 wildcard record, `*.<root domain>`, covers every host. Running `expose`
 again replaces the box's ports; each host keeps its own token until
 `cyac regen <box> [<name>...]` replaces it (or `unexpose` drops it), so
@@ -245,18 +255,18 @@ work. Routes and their tokens are kept in `$CYAC_DIR/routes`, readable by root o
 cookie lasts 30 days.
 
 **Local CA.** A host without internet access can't reach Let's Encrypt;
-`cyac daemon --local-ca` issues the same on-demand certificates from a local
+`cyac proxy --local-ca` issues the same on-demand certificates from a local
 CA instead (`internal/localca`). On first start it makes an ECDSA CA in
-`$CYAC_DIR/ca` (`ca.crt`, and `ca.key` at 0600), valid for ten years and
+the proxy's state dir, `/var/lib/cyac-proxy/ca` (`ca.crt`, and `ca.key` at 0600), valid for ten years and
 name-constrained to the root domain, so trusting it vouches for nothing
 else. `--ca-cert` and `--ca-key` use your own CA instead. Leaves last 30
 days, live only in memory and are reissued a week before they expire. To
 trust the CA, fetch `http://<root domain>/ca.crt` (:80 serves it there and
 still redirects everything else to HTTPS) and check its SHA-256 against
-the one the daemon logs at start, or copy `$CYAC_DIR/ca/ca.crt`. If the
-root domain changes, delete `$CYAC_DIR/ca` to make a new CA.
+the one the proxy logs at start, or copy `/var/lib/cyac-proxy/ca/ca.crt`.
+If the root domain changes, delete that `ca` directory to make a new CA.
 
-**Daemon and CLI.** `cyac daemon` runs the proxy and the API, and holds a
+**Daemon and CLI.** `cyac daemon` serves the API and the proxy's broker, and holds a
 lock on `$CYAC_DIR` (default `/var/lib/cyac`; one daemon per directory). It
 never touches the kernel or the conf files: boxes are whatever the files
 define, and they run in their own units, so they keep running when the
@@ -345,7 +355,8 @@ implements one interface, plus a line in `cmd/cyac/main.go`.
 There is no command that writes the files yet; write them by hand.
 
 ```sh
-cyac daemon --domain boxes.example.com --acme-email you@example.com   # or let the NixOS module run it
+cyac daemon --domain boxes.example.com --proxy-group cyac-proxy   # or let the NixOS module run both
+cyac proxy --domain boxes.example.com --acme-email you@example.com  # as an unprivileged cyac-proxy user
 
 $EDITOR /var/lib/cyac/conf/web.cybox   # and its network and gateway, as above
 systemctl daemon-reload
@@ -442,8 +453,9 @@ On NixOS, the module adds the CLI, `CYAC_DIR` and `CYAC_ZFS` (from the
 required `dataset` option), enables ZFS, loads the `tun` and `bridge`
 modules, enables IP forwarding, creates the state dir and
 `/var/lib/cyac/conf`, installs `cyac-generator` as a systemd generator,
-opens port 53 on `cyn*` in the NixOS firewall, runs `cyac daemon` as
-`cyac.service` and links the guest kernel, if there is one. Boxes run
+runs `cyac daemon` as `cyac.service` and `cyac proxy` as `cyac-proxy.service`
+(user `cyac-proxy`, `CAP_NET_BIND_SERVICE` only, state in
+`/var/lib/cyac-proxy`) and links the guest kernel, if there is one. Boxes run
 under `cloud-hypervisor`, which needs `/dev/kvm` and a guest kernel, unless
 their `Runtime=` says otherwise; `defaultRuntime = "runc"` moves a whole
 machine of trusted boxes to runc. `buildGuestKernel` builds the guest kernel

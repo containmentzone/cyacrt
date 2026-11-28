@@ -110,8 +110,8 @@ down:
 
 ==> cynetwork dev <==
 up:
-  ip link add cyn0 address 02:c7:ac:00:00:02 type bridge
-  ip addr add 10.42.0.2/24 dev cyn0
+  ip link add cyn0 type bridge
+  ip link set cyn0 addrgenmode none
   ip link set cyn0 up
   nft -f -
     <<<
@@ -120,7 +120,6 @@ up:
     table inet cyn-dev {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn0" ct state established,related accept
     		iifname "cyn0" drop
     	}
     	chain forward {
@@ -140,8 +139,8 @@ down:
 
 ==> cynetwork web <==
 up:
-  ip link add cyn1 address 02:c7:ac:00:01:02 type bridge
-  ip addr add 10.42.1.2/24 dev cyn1
+  ip link add cyn1 type bridge
+  ip link set cyn1 addrgenmode none
   ip link set cyn1 up
   nft -f -
     <<<
@@ -150,7 +149,6 @@ up:
     table inet cyn-web {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn1" ct state established,related accept
     		iifname "cyn1" drop
     	}
     	chain forward {

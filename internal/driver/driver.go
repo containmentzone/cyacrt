@@ -4,9 +4,15 @@
 package driver
 
 import (
+	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/containmentzone/cyacrt/internal/agent"
 )
@@ -99,4 +105,48 @@ type Runtime interface {
 	// Command returns a command that runs args inside the box when started
 	// with a terminal on its stdio (the daemon attaches a pty).
 	Command(m *Machine, args []string) (*exec.Cmd, error)
+	// Dial connects to addr, the box's own address and a port, from
+	// inside the box: how the proxy reaches it without being on its
+	// network.
+	Dial(m *Machine, addr netip.AddrPort) (net.Conn, error)
+}
+
+// DialIn connects to addr from inside the netns at path. The socket is
+// made there and stays there; this process's other threads never see
+// the netns.
+func DialIn(path string, addr netip.AddrPort) (net.Conn, error) {
+	type result struct {
+		c   net.Conn
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// A thread that can't get back to the host netns is never
+		// unlocked, so it dies with this goroutine instead of running
+		// anything else.
+		runtime.LockOSThread()
+		host, err := os.Open("/proc/thread-self/ns/net")
+		if err != nil {
+			ch <- result{nil, err}
+			return
+		}
+		defer host.Close()
+		ns, err := os.Open(path)
+		if err != nil {
+			ch <- result{nil, err}
+			return
+		}
+		defer ns.Close()
+		if err := unix.Setns(int(ns.Fd()), unix.CLONE_NEWNET); err != nil {
+			ch <- result{nil, fmt.Errorf("setns %s: %w", path, err)}
+			return
+		}
+		c, err := net.DialTimeout("tcp", addr.String(), 5*time.Second)
+		if unix.Setns(int(host.Fd()), unix.CLONE_NEWNET) == nil {
+			runtime.UnlockOSThread()
+		}
+		ch <- result{c, err}
+	}()
+	r := <-ch
+	return r.c, r.err
 }
