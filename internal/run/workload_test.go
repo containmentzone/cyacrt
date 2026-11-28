@@ -3,6 +3,8 @@ package run
 import (
 	"context"
 	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,12 +34,13 @@ func (f *fakeRuntime) Available() error {
 	}
 	return nil
 }
-func (f *fakeRuntime) LinkKind() driver.LinkKind                            { return f.kind }
-func (f *fakeRuntime) Start(m *driver.Machine) error                        { f.started = m; return nil }
-func (f *fakeRuntime) Stop(*driver.Machine) error                           { return nil }
-func (f *fakeRuntime) Running(*driver.Machine) bool                         { return false }
-func (f *fakeRuntime) Cleanup(m *driver.Machine)                            { f.cleanedUp = append(f.cleanedUp, m.RunDir) }
-func (f *fakeRuntime) Command(*driver.Machine, []string) (*exec.Cmd, error) { return nil, nil }
+func (f *fakeRuntime) LinkKind() driver.LinkKind                              { return f.kind }
+func (f *fakeRuntime) Start(m *driver.Machine) error                          { f.started = m; return nil }
+func (f *fakeRuntime) Stop(*driver.Machine) error                             { return nil }
+func (f *fakeRuntime) Running(*driver.Machine) bool                           { return false }
+func (f *fakeRuntime) Cleanup(m *driver.Machine)                              { f.cleanedUp = append(f.cleanedUp, m.RunDir) }
+func (f *fakeRuntime) Command(*driver.Machine, []string) (*exec.Cmd, error)   { return nil, nil }
+func (f *fakeRuntime) Dial(*driver.Machine, netip.AddrPort) (net.Conn, error) { return nil, nil }
 
 const testMachineID = "0123456789abcdef0123456789abcdef"
 

@@ -42,7 +42,7 @@ type Server struct {
 	Routes string
 	// Domain is the root domain: port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
-	// RoutesChanged is called after every route change (the proxy's Reload).
+	// RoutesChanged is called after every route change (the route table's Reload).
 	RoutesChanged func() error
 
 	mu sync.Mutex // serializes route changes

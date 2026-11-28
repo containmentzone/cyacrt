@@ -5,6 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,7 +16,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/lease"
@@ -21,7 +27,7 @@ import (
 // Routes come from the route dir, addresses from the leases, and a route
 // whose box has no file isn't served. Each named port gets its own host,
 // and the bare box host gets nothing.
-func TestReload(t *testing.T) {
+func TestTable(t *testing.T) {
 	confDir, routes := t.TempDir(), filepath.Join(t.TempDir(), "routes")
 	for name, content := range map[string]string{
 		"dev.cynetwork": "[Network]\n",
@@ -55,11 +61,11 @@ func TestReload(t *testing.T) {
 	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Conf: confDir, Leases: leases, Routes: routes, Domain: "Boxes.Example.com"}
+	s := &Table{Conf: confDir, Leases: leases, Routes: routes, Domain: "Boxes.Example.com"}
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if tg, ok := s.lookup("Web.A.boxes.example.com:443"); !ok || tg.Port != 8080 || tg.IP.String() != "10.42.0.3" {
+	if tg, ok := s.Lookup("Web.A.boxes.example.com:443"); !ok || tg.Box != "a" || tg.Addr.String() != "10.42.0.3:8080" {
 		t.Errorf("a: %+v, %v", tg, ok)
 	}
 	for host, want := range map[string]struct {
@@ -69,16 +75,13 @@ func TestReload(t *testing.T) {
 		"ui.b.boxes.example.com":  {80, "tui"},
 		"api.b.boxes.example.com": {3000, "tapi"},
 	} {
-		tg, ok := s.lookup(host)
-		if !ok || tg.Port != want.port || !validToken(tg.TokenHash, want.tok) || tg.IP.String() != "10.42.0.4" {
+		tg, ok := s.Lookup(host)
+		if !ok || int(tg.Addr.Port()) != want.port || !validToken(tg.TokenHash, want.tok) || tg.Addr.Addr().String() != "10.42.0.4" {
 			t.Errorf("%s: %+v, %v", host, tg, ok)
-		}
-		if err := s.HostPolicy(context.Background(), host); err != nil {
-			t.Errorf("%s: no certificate: %v", host, err)
 		}
 	}
 	for _, host := range []string{"b.boxes.example.com", "x.b.boxes.example.com", "old.b.boxes.example.com", "web.gone.boxes.example.com"} {
-		if _, ok := s.lookup(host); ok {
+		if _, ok := s.Lookup(host); ok {
 			t.Errorf("served %s", host)
 		}
 	}
@@ -87,7 +90,7 @@ func TestReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Reload()
-	if _, ok := s.lookup("web.a.boxes.example.com"); ok {
+	if _, ok := s.Lookup("web.a.boxes.example.com"); ok {
 		t.Error("removed route still served")
 	}
 }
@@ -136,11 +139,15 @@ func TestCrossHost(t *testing.T) {
 		w.Header().Add("Set-Cookie", "t=2; domain=.example.com; Domain =x.example.com")
 	}))
 	defer box.Close()
-	ap := netip.MustParseAddrPort(strings.TrimPrefix(box.URL, "http://"))
 	sum := sha256.Sum256([]byte("tok"))
-	s := &Server{Domain: "boxes.example.com", routes: map[string]target{
-		"pi.b.boxes.example.com": {IP: ap.Addr(), Port: int(ap.Port()), TokenHash: hex.EncodeToString(sum[:])},
-	}}
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}},
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			if host != "pi.b.boxes.example.com" || port != 80 {
+				t.Errorf("dialed %s:%d", host, port)
+			}
+			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		},
+	}
 
 	for _, c := range []struct {
 		name, method string
@@ -196,13 +203,95 @@ func TestCrossHost(t *testing.T) {
 
 func TestLoginCookie(t *testing.T) {
 	sum := sha256.Sum256([]byte("tok"))
-	s := &Server{Domain: "boxes.example.com", routes: map[string]target{
-		"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:])},
-	}}
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}}}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest("GET", "https://pi.b.boxes.example.com"+loginPath+"?token=tok", nil))
 	c := w.Result().Cookies()
 	if len(c) != 1 || c[0].Name != cookieName || !c[0].Secure || c[0].Domain != "" || c[0].Path != "/" {
 		t.Errorf("login cookie %+v", c)
+	}
+}
+
+// The proxy learns the exposed hosts from the broker and gets its
+// connections to boxes from it; a host that isn't exposed gets nothing.
+func TestBroker(t *testing.T) {
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "box at %s", r.Host)
+	}))
+	defer box.Close()
+	sum := sha256.Sum256([]byte("tok"))
+	table := &Table{hosts: map[string]Target{
+		"web.a.boxes.example.com": {Box: "a", Addr: netip.MustParseAddrPort("10.42.0.3:8080"), TokenHash: hex.EncodeToString(sum[:])},
+	}}
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go ServeBroker(ln, table, func(tg Target) (net.Conn, error) {
+		if tg.Box != "a" || tg.Addr.Port() != 8080 {
+			t.Errorf("dial %+v", tg)
+		}
+		return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+	})
+
+	s := &Server{Domain: "boxes.example.com", Broker: sock}
+	// Unknown to it yet: the miss makes it ask.
+	r := httptest.NewRequest("GET", "https://web.a.boxes.example.com/", nil)
+	r.Header.Set("Authorization", "Bearer tok")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 || w.Body.String() != "box at web.a.boxes.example.com" {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+	if err := s.HostPolicy(context.Background(), "web.a.boxes.example.com"); err != nil {
+		t.Errorf("no certificate: %v", err)
+	}
+	if _, err := dialBroker(context.Background(), sock, "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
+		t.Errorf("dialed a host that isn't exposed: %v", err)
+	}
+	// The proxy still thinks web.a is on 9090: refused, so that
+	// connection can't be pooled as 9090's.
+	if _, err := dialBroker(context.Background(), sock, "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
+		t.Errorf("dialed a port that changed: %v", err)
+	}
+}
+
+// A broker request is one short line: a longer one is cut off unanswered.
+func TestBrokerLongRequest(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go ServeBroker(ln, &Table{}, nil)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go c.Write([]byte(strings.Repeat("x", 1<<20)))
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// Closed, or reset since the rest went unread; either way, no answer,
+	// and not a timeout, which is what a broker without a limit gives.
+	b, err := io.ReadAll(c)
+	if len(b) != 0 || (err != nil && !errors.Is(err, syscall.ECONNRESET)) {
+		t.Errorf("got %q, %v; want the connection closed", b, err)
+	}
+}
+
+// Hosts the daemon hasn't confirmed for a while aren't served, even if
+// it can't be reached to say otherwise.
+func TestStaleHosts(t *testing.T) {
+	s := &Server{Domain: "boxes.example.com", Broker: filepath.Join(t.TempDir(), "gone.sock"),
+		hosts: map[string]Exposed{"web.a.boxes.example.com": {TokenHash: "x", Port: 80}}, fresh: time.Now()}
+	if _, ok := s.lookup("web.a.boxes.example.com"); !ok {
+		t.Fatal("fresh host not served")
+	}
+	s.fresh = time.Now().Add(-staleAfter - time.Second)
+	if _, ok := s.lookup("web.a.boxes.example.com"); ok {
+		t.Error("stale host served")
 	}
 }

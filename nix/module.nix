@@ -118,10 +118,11 @@ in
       localCA = {
         enable = lib.mkEnableOption ''
           certificates from a local CA instead of Let's Encrypt, for hosts
-          without internet access. Without certFile and keyFile, the daemon
+          without internet access. Without certFile and keyFile, the proxy
           makes a CA on first start, limited to the root domain, in
-          stateDir/ca. Clients trust it by fetching http://<domain>/ca.crt
-          and checking it against the SHA-256 the daemon logs'';
+          /var/lib/cyac-proxy/ca. Clients trust it by fetching
+          http://<domain>/ca.crt and checking it against the SHA-256 the
+          proxy logs'';
 
         certFile = lib.mkOption {
           type = lib.types.nullOr lib.types.path;
@@ -198,27 +199,62 @@ in
     ];
 
     # The daemon owns stateDir and serves the CLI's API on /run/cyac/cyac.sock
-    # (root and the cyac group, no other auth for now) and the proxy on the
-    # network.
+    # (root and the cyac group, no other auth for now), and the proxy its
+    # routes and connections to boxes on /run/cyac/proxy.sock (root and
+    # the cyac-proxy group).
     # Like the docker group: members can drive the daemon, which is as good as
     # root. Add users with users.users.<name>.extraGroups = [ "cyac" ].
     users.groups.cyac = { };
     systemd.services.cyac = {
       description = "cyac daemon";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
       environment.CYAC_DIR = cfg.stateDir;
       environment.CYAC_ZFS = cfg.dataset;
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe cfg.package)
+          "daemon"
+          "--domain"
+          cfg.proxy.domain
+          "--group"
+          "cyac"
+          "--proxy-group"
+          "cyac-proxy"
+        ];
+        RuntimeDirectory = "cyac";
+        # The sockets inside are 0660 root:cyac and root:cyac-proxy.
+        RuntimeDirectoryMode = "0755";
+        Restart = "on-failure";
+      };
+    };
+
+    # The proxy faces the internet, so it gets nothing but :80/:443, the
+    # broker socket and its own state dir (certificates). It is on no box's
+    # network: the daemon opens connections from inside boxes and passes
+    # them over.
+    users.users.cyac-proxy = {
+      isSystemUser = true;
+      group = "cyac-proxy";
+    };
+    users.groups.cyac-proxy = { };
+    systemd.services.cyac-proxy = {
+      description = "cyac proxy";
+      wantedBy = [ "multi-user.target" ];
+      wants = [
+        "network-online.target"
+        "cyac.service"
+      ];
+      after = [
+        "network-online.target"
+        "cyac.service"
+      ];
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
           [
             (lib.getExe cfg.package)
-            "daemon"
+            "proxy"
             "--domain"
             cfg.proxy.domain
-            "--group"
-            "cyac"
           ]
           ++ lib.optionals (!localCA.enable && config.security.acme.defaults.email != null) [
             "--acme-email"
@@ -237,9 +273,36 @@ in
           "ca.crt:${localCA.certFile}"
           "ca.key:${localCA.keyFile}"
         ];
-        RuntimeDirectory = "cyac";
-        # The socket inside is 0660 root:cyac.
-        RuntimeDirectoryMode = "0755";
+        User = "cyac-proxy";
+        Group = "cyac-proxy";
+        StateDirectory = "cyac-proxy";
+        StateDirectoryMode = "0700";
+        AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+        CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectProc = "invisible";
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+        ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" ];
         Restart = "on-failure";
       };
     };

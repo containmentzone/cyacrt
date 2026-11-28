@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,10 @@ const PowerOffSignal = syscall.Signal(38)
 // Port is the vsock port the agent listens on in a VM.
 const Port = 52
 
+// ForwardPort is the vsock port where the agent forwards connections to
+// TCP ports in the VM, for the proxy (see DialTCP).
+const ForwardPort = 53
+
 // Exec starts an exec stream, as one line of JSON. After it the host
 // sends raw terminal input and the guest sends frames: a type byte, a
 // big-endian uint32 length, and that many bytes.
@@ -190,26 +195,54 @@ func ReadFrame(r io.Reader) (typ byte, p []byte, err error) {
 
 // Dial connects to the agent through the VMM's vsock socket, which speaks
 // Firecracker's CONNECT protocol (Cloud Hypervisor's does too).
-func Dial(uds string) (net.Conn, error) {
+func Dial(uds string) (net.Conn, error) { return dialPort(uds, Port) }
+
+func dialPort(uds string, port int) (net.Conn, error) {
 	conn, err := net.DialTimeout("unix", uds, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(conn, "CONNECT %d\n", Port)
+	fmt.Fprintf(conn, "CONNECT %d\n", port)
 	// The VMM answers "OK <port>\n", or hangs up if nothing listens.
-	// Read a byte at a time so nothing after the line is consumed.
+	if line := readLine(conn); !strings.HasPrefix(line, "OK ") {
+		conn.Close()
+		return nil, errors.New("the box's agent isn't answering (still booting, or a guest kernel without vsock?)")
+	}
+	conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// readLine reads a short line a byte at a time, so nothing after it is
+// consumed.
+func readLine(conn net.Conn) string {
 	var line []byte
 	b := make([]byte, 1)
-	for len(line) < 64 {
+	for len(line) < 256 {
 		if _, err := conn.Read(b); err != nil || b[0] == '\n' {
 			break
 		}
 		line = append(line, b[0])
 	}
-	if !strings.HasPrefix(string(line), "OK ") {
+	return string(line)
+}
+
+// DialTCP connects to addr from inside the VM behind uds: the host sends
+// addr as a line, the agent dials it and answers "OK" or "ERR <reason>",
+// and from then on the connection is the TCP stream.
+func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
+	conn, err := dialPort(uds, ForwardPort)
+	if err != nil {
+		return nil, fmt.Errorf("%w; a box started before cyac could forward needs a restart", err)
+	}
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(conn, "%s\n", addr)
+	if line := readLine(conn); line != "OK" {
 		conn.Close()
-		return nil, errors.New("the box's agent isn't answering (still booting, or a guest kernel without vsock?)")
+		if line == "" {
+			line = "no answer (a cyac-init without forwarding? restart the box)"
+		}
+		return nil, fmt.Errorf("dial %s in the box: %s", addr, strings.TrimPrefix(line, "ERR "))
 	}
 	conn.SetDeadline(time.Time{})
 	return conn, nil

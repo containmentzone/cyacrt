@@ -1,11 +1,16 @@
 package run
 
 import (
+	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 
 	"github.com/containmentzone/cyacrt/internal/box"
+	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/driver"
+	"github.com/containmentzone/cyacrt/internal/render"
 )
 
 // What the daemon needs to see of a workload that a unit runs: whether it
@@ -26,6 +31,17 @@ func (r *Runner) Running(kind, name string) (driver.Runtime, *driver.Machine) {
 		}
 	}
 	return nil, nil
+}
+
+// Dial connects to port on the running box name, from inside it (see
+// driver.Runtime.Dial); addr is its address.
+func (r *Runner) Dial(name string, addr netip.AddrPort) (net.Conn, error) {
+	rt, m := r.Running(conf.KindBox, name)
+	if rt == nil {
+		return nil, fmt.Errorf("box %s isn't running", name)
+	}
+	m.Link.Netns = render.NetnsPath(render.BoxNetns(name)) // runc's
+	return rt.Dial(m, addr)
 }
 
 // Image returns the image defaults saved when kind/name's disk was

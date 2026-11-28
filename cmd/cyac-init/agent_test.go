@@ -3,9 +3,13 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
+	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/containmentzone/cyacrt/internal/agent"
 )
@@ -44,4 +48,60 @@ func TestSession(t *testing.T) {
 		}
 		host.Close()
 	}
+}
+
+// forward dials the address on the first line, says OK, and then passes
+// bytes both ways, half-closes included; a bad address gets ERR.
+func TestForward(t *testing.T) {
+	app, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	go func() {
+		c, err := app.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b, _ := io.ReadAll(c) // until the host's half-close
+		c.Write([]byte("echo " + string(b)))
+	}()
+
+	host, guest := socketPair(t)
+	go forward(guest)
+	host.Write([]byte(app.Addr().String() + "\nping"))
+	r := bufio.NewReader(host)
+	if line, _ := r.ReadString('\n'); line != "OK\n" {
+		t.Fatalf("answer %q", line)
+	}
+	host.CloseWrite()
+	if got, _ := io.ReadAll(r); string(got) != "echo ping" {
+		t.Errorf("got %q", got)
+	}
+
+	host, guest = socketPair(t)
+	go forward(guest)
+	host.Write([]byte("nonsense\n"))
+	if line, _ := bufio.NewReader(host).ReadString('\n'); !strings.HasPrefix(line, "ERR ") {
+		t.Errorf("answer %q, want ERR", line)
+	}
+}
+
+func socketPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := func(fd int) *net.UnixConn {
+		f := os.NewFile(uintptr(fd), "pair")
+		defer f.Close()
+		c, err := net.FileConn(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c.(*net.UnixConn)
+	}
+	return conn(fds[0]), conn(fds[1])
 }
