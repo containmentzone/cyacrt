@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -267,9 +269,11 @@ func TestBrokerLongRequest(t *testing.T) {
 	defer c.Close()
 	go c.Write([]byte(strings.Repeat("x", 1<<20)))
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	// Closed, or reset since the rest went unread; either way, no answer.
-	if b, _ := io.ReadAll(c); len(b) != 0 {
-		t.Errorf("got %q; want the connection closed", b)
+	// Closed, or reset since the rest went unread; either way, no answer,
+	// and not a timeout, which is what a broker without a limit gives.
+	b, err := io.ReadAll(c)
+	if len(b) != 0 || (err != nil && !errors.Is(err, syscall.ECONNRESET)) {
+		t.Errorf("got %q, %v; want the connection closed", b, err)
 	}
 }
 
