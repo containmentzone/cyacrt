@@ -54,12 +54,9 @@
   /* One third: a signal-coloured box carrying all the decoration, in black ink. */
   aside {
     position: relative; overflow: hidden; background: var(--signal); color: var(--on-signal);
-    display: grid; grid-template-rows: auto 1fr auto auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
+    display: grid; grid-template-rows: 1fr auto auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
     margin: 24px; /* a box inside the frame, not the frame's edge */
   }
-  .slug { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .slug b { font: 700 13px/16px var(--display); letter-spacing: 0.06em; margin-right: 4px; }
-  .slug span { border: 1px solid var(--on-signal); padding: 2px 6px; }
   /* A big code, registered with four plus marks instead of a box. */
   .figure { align-self: center; justify-self: start; position: relative; padding: 24px 28px; }
   .figure i { position: absolute; width: 15px; height: 15px;
@@ -75,7 +72,7 @@
   /* Drawn on a 16x26 pixel grid at 2px a pixel; the line meets the chests. */
   .link svg { width: 32px; height: 52px; flex: none; fill: currentColor; fill-rule: evenodd; shape-rendering: crispEdges; }
   .link b { flex: 1; height: 2px; background: currentColor; margin-top: -4px; }
-  .fluff { margin: 12px 0 0; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: 0.06em; }
+  .fluff { margin: 12px 0 0; text-align: center; font: 500 8px/11px var(--mono); letter-spacing: 0.04em; }
   .fluff i { display: inline-block; width: 7px; height: 12px; margin-left: 2px; vertical-align: -1px; background: currentColor; animation: caret 1s steps(1) infinite; }
   @keyframes caret { 50% { opacity: 0; } }
   /* Rules in three equal columns: three lines, two between them, three again. */
@@ -90,7 +87,7 @@
   @media (max-width: 760px) {
     body { padding: 16px; }
     .frame { width: 100%; min-height: 0; grid-template-columns: 1fr; grid-template-rows: auto auto; }
-    aside { order: -1; margin: 12px 12px 0; padding: 20px 16px; grid-template-rows: auto auto; }
+    aside { order: -1; margin: 12px 12px 0; padding: 20px 16px; grid-template-rows: auto; }
     .figure, .linkbox, .rules, .ticks { display: none; }
     main { padding: 32px 16px; gap: 32px; }
     .content { align-self: start; }
@@ -108,7 +105,6 @@
   </div>
 </main>
 <aside aria-hidden="true">
-  <div class="slug label"><b>CYAC:{{block "section" .}}PROXY{{end}}:{{.Code}}</b><span>{{block "chip" .}}Proxy{{end}}</span></div>
   <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{.Status}}</span></div>
   {{block "linkbox" .}}<div></div>{{end}}
   <div class="foot">
