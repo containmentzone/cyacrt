@@ -4,7 +4,6 @@
 {{define "chip"}}Gateway{{end}}
 {{define "mark"}}SEC-502{{end}}
 {{define "style"}}
-  .status { margin: 0 0 20px; color: var(--pulse-text); }
   /* Sequence log: tag, step, dot leaders, result. */
   .log { margin: 40px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
   .log li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
@@ -15,7 +14,6 @@
   .retry { color: var(--ink-muted); }
 {{end}}
 {{define "body"}}
-    <p class="status label">Alert / ERR-502 · box not answering</p>
     <h1>Neural link severed</h1>
     <ol class="log label">
       <li><span>[01]</span><span class="step">Route</span><span class="lead"></span><span>OK</span></li>

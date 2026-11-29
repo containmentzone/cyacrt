@@ -32,7 +32,8 @@ var (
 // page is what the pages show.
 type page struct {
 	Font     template.URL
-	Code     int // the status code, which the decoration shows
+	Code     int // the status code and its text, which the decoration shows
+	Status   string
 	Host     string
 	Action   string // token: where the form posts
 	Next     string // token: where to go once in
@@ -46,7 +47,7 @@ const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; f
 	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 func writePage(w http.ResponseWriter, code int, t *template.Template, p page) {
-	p.Font, p.Code = fontURL, code
+	p.Font, p.Code, p.Status = fontURL, code, http.StatusText(code)
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, p); err != nil {
 		log.Printf("proxy: page: %v", err)

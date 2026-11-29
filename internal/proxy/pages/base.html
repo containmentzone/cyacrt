@@ -25,14 +25,15 @@
   * { box-sizing: border-box; }
   html { background: var(--bg); }
   body {
-    margin: 0; min-height: 100vh; min-height: 100dvh;
-    display: grid; grid-template-columns: 2fr 1fr;
+    margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
     color: var(--ink); font: 400 14px/20px var(--sans);
   }
+  /* The page sits in 80% of the screen, black space around it. */
+  .frame { width: 80vw; min-height: 80vh; min-height: 80dvh; display: grid; grid-template-columns: 2fr 1fr; border: 1px solid var(--hairline); }
   .label { font: 500 11px/14px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 
   /* Two thirds: the content, plain. */
-  main { display: grid; grid-template-rows: auto 1fr; gap: 48px; padding: 48px; min-width: 0; }
+  main { display: grid; grid-template-rows: auto 1fr; gap: 48px; padding: 48px 56px; min-width: 0; }
   .host { margin: 0; color: var(--ink-muted); text-transform: none; letter-spacing: 0.02em; }
   .content { align-self: center; width: 100%; max-width: 560px; }
   h1 {
@@ -52,7 +53,7 @@
   /* One third: an acid ground carrying all the decoration, in black ink. */
   aside {
     position: relative; overflow: hidden; background: var(--acid); color: var(--on-acid);
-    display: grid; grid-template-rows: auto 1fr auto; gap: 24px; padding: 48px 40px;
+    display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 48px 40px; min-width: 0;
   }
   aside::before { /* crosshairs on the 48px module */
     content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -70,7 +71,7 @@
                 linear-gradient(var(--on-acid), var(--on-acid)) center / 100% 2px no-repeat; }
   .figure i:nth-child(1) { top: 0; left: 0; } .figure i:nth-child(2) { top: 0; right: 0; }
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
-  .code { display: block; font: 700 clamp(72px, 11vw, 160px)/0.8 var(--display); letter-spacing: -0.05em; }
+  .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-acid-muted); }
   /* Stacked heavy rules, the middle one notched. */
   .rules { display: grid; gap: 6px; }
@@ -83,7 +84,8 @@
   .wordmark { font: 700 28px/1 var(--display); letter-spacing: -0.04em; color: var(--on-acid); text-transform: none; }
 
   @media (max-width: 760px) {
-    body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    body { padding: 16px; }
+    .frame { width: 100%; min-height: 0; grid-template-columns: 1fr; grid-template-rows: auto auto; }
     aside { order: -1; padding: 24px 16px; grid-template-rows: auto auto; }
     .figure, .rules, .ticks { display: none; }
     main { padding: 32px 16px; gap: 32px; }
@@ -94,6 +96,7 @@
 </style>
 </head>
 <body>
+<div class="frame">
 <main>
   <p class="host label">{{.Host}}</p>
   <div class="content">
@@ -102,12 +105,13 @@
 </main>
 <aside aria-hidden="true">
   <div class="slug label"><b>CYAC:{{block "section" .}}PROXY{{end}}:{{.Code}}</b><span>{{block "chip" .}}Proxy{{end}}</span></div>
-  <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{template "title" .}}</span></div>
+  <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{.Status}}</span></div>
   <div class="foot">
     <div class="rules"><span></span><span></span><span></span></div>
     <div class="ticks"></div>
     <div class="foot-row label"><span class="wordmark">CyAc</span><span>{{block "mark" .}}SEC-00{{end}}</span></div>
   </div>
 </aside>
+</div>
 </body>
 </html>
