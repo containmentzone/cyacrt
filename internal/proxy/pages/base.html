@@ -50,17 +50,12 @@
   .btn:hover { background: #d8ff5c; }
   :focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
 
-  /* One third: an acid ground carrying all the decoration, in black ink. */
+  /* One third: an acid box carrying all the decoration, in black ink. */
   aside {
     position: relative; overflow: hidden; background: var(--acid); color: var(--on-acid);
-    display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 48px 40px; min-width: 0;
+    display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
+    margin: 24px; /* a box inside the frame, not the frame's edge */
   }
-  aside::before { /* crosshairs on the 48px module */
-    content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 20v9M20 24h9' stroke='%233d4d00'/%3E%3C/svg%3E") -24px -24px / 48px 48px;
-    opacity: 0.5;
-  }
-  aside > * { position: relative; }
   .slug { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .slug b { font: 700 13px/16px var(--display); letter-spacing: 0.06em; margin-right: 4px; }
   .slug span { border: 1px solid var(--on-acid); padding: 2px 6px; }
@@ -73,11 +68,12 @@
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-acid-muted); }
-  /* Stacked heavy rules, the middle one notched. */
+  /* Three heavy rules, each split once, at a different place. */
   .rules { display: grid; gap: 6px; }
-  .rules span { height: 4px; background: var(--on-acid); }
-  .rules span:nth-child(2) { margin-right: 33%; }
-  .rules span:nth-child(3) { margin-left: 50%; }
+  .rules span { height: 4px; background: linear-gradient(90deg, var(--on-acid) var(--a), transparent var(--a) calc(var(--a) + 12px), var(--on-acid) calc(var(--a) + 12px)); }
+  .rules span:nth-child(1) { --a: 62%; }
+  .rules span:nth-child(2) { --a: 18%; }
+  .rules span:nth-child(3) { --a: 41%; }
   .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-acid) 0 1px, transparent 1px 8px); }
   .foot { display: grid; gap: 16px; }
   .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-acid-muted); }
@@ -86,7 +82,7 @@
   @media (max-width: 760px) {
     body { padding: 16px; }
     .frame { width: 100%; min-height: 0; grid-template-columns: 1fr; grid-template-rows: auto auto; }
-    aside { order: -1; padding: 24px 16px; grid-template-rows: auto auto; }
+    aside { order: -1; margin: 12px 12px 0; padding: 20px 16px; grid-template-rows: auto auto; }
     .figure, .rules, .ticks { display: none; }
     main { padding: 32px 16px; gap: 32px; }
     .content { align-self: start; }
