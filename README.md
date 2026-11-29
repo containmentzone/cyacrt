@@ -244,7 +244,13 @@ again replaces the box's ports; each host keeps its own token until
 `/` with a splash page; a request for any other host or path gets a 404.
 Every request needs its host's token,
 as `Authorization: Bearer`, as a basic-auth password, or as a cookie set by
-visiting `/__cyac/login?token=…`. The proxy strips its own credentials and
+visiting `/__cyac/login?token=…`. A browser without one gets a page that
+asks for the token (no basic-auth prompt) and posts it to
+`/__cyac/login` on the same host, which sets the cookie and goes back to
+the page it came from; a box that doesn't answer gets a "box
+unavailable" page that retries every 10 seconds. Scripts get plain text
+for both. The pages load and run nothing (one inlined font, ModeNine,
+with its readme next to it in `internal/proxy/pages`). The proxy strips its own credentials and
 any inbound `X-Cyac-*` headers before forwarding. Let's Encrypt
 certificates are requested on demand, at the first TLS handshake for an
 exposed host or the root domain and never for anything else; :80 only

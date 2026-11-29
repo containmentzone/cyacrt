@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -293,5 +294,105 @@ func TestStaleHosts(t *testing.T) {
 	s.fresh = time.Now().Add(-staleAfter - time.Second)
 	if _, ok := s.lookup("web.a.boxes.example.com"); ok {
 		t.Error("stale host served")
+	}
+}
+
+// A browser without a token gets the token page, never a basic-auth
+// challenge; the page posts the token back to its own host, which sets
+// the cookie and returns to where the browser was going.
+func TestTokenPage(t *testing.T) {
+	sum := sha256.Sum256([]byte("tok"))
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}}}
+	const host = "https://pi.b.boxes.example.com"
+	nav := map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	serve := func(r *http.Request, hdr map[string]string) *httptest.ResponseRecorder {
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+
+	w := serve(httptest.NewRequest("GET", host+"/a?b=1", nil), nav)
+	body := w.Body.String()
+	if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer realm="cyac"` ||
+		!strings.Contains(body, "Establish neural link") || !strings.Contains(body, `name="next" value="/a?b=1"`) ||
+		!strings.Contains(body, `action="`+loginPath+`"`) || strings.Contains(body, "token rejected") {
+		t.Errorf("token page: %d %q\n%s", w.Code, w.Header(), body)
+	}
+	if !strings.Contains(body, "url(data:font/woff2;base64,") {
+		t.Error("font not inlined")
+	}
+	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Errorf("CSP %q", w.Header().Get("Content-Security-Policy"))
+	}
+
+	// Not a browser page: plain text, and still no basic challenge.
+	w = serve(httptest.NewRequest("GET", host+"/api", nil), map[string]string{"Sec-Fetch-Dest": "empty", "Accept": "text/html"})
+	if w.Code != 401 || strings.Contains(w.Body.String(), "<html") || w.Header().Get("WWW-Authenticate") != `Bearer realm="cyac"` {
+		t.Errorf("fetch: %d %q", w.Code, w.Body.String())
+	}
+
+	// A cookie that's no longer right (regenerated) says so.
+	r := httptest.NewRequest("GET", host+"/", nil)
+	r.AddCookie(&http.Cookie{Name: cookieName, Value: "old"})
+	if w = serve(r, nav); w.Code != 401 || !strings.Contains(w.Body.String(), "token rejected") {
+		t.Errorf("stale cookie: %d", w.Code)
+	}
+
+	post := func(form url.Values, hdr map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", host+loginPath, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return serve(r, hdr)
+	}
+	own := map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	for _, c := range []struct{ next, want string }{
+		{"/a?b=1", "/a?b=1"}, {"//evil.example", "/"}, {"/\\evil.example", "/"}, {"/\t/evil.example", "/"},
+		{"https://evil.example/", "/"}, {loginPath + "?token=x", "/"}, {"", "/"},
+	} {
+		w := post(url.Values{"token": {"tok"}, "next": {c.next}}, own)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != c.want {
+			t.Errorf("next %q: %d to %q, want %q", c.next, w.Code, w.Header().Get("Location"), c.want)
+		}
+		if ck := w.Result().Cookies(); len(ck) != 1 || ck[0].Name != cookieName || ck[0].Value != "tok" || !ck[0].Secure || !ck[0].HttpOnly || ck[0].Domain != "" {
+			t.Errorf("next %q: cookie %+v", c.next, ck)
+		}
+	}
+	w = post(url.Values{"token": {"nope"}, "next": {"/x"}}, own)
+	if w.Code != 401 || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), "token rejected") ||
+		!strings.Contains(w.Body.String(), `value="/x"`) {
+		t.Errorf("wrong token: %d %q", w.Code, w.Result().Cookies())
+	}
+	// Another host's page can't post a token here, right or wrong.
+	for _, hdr := range []map[string]string{
+		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+		{"Origin": "https://evil.boxes.example.com"},
+	} {
+		if w := post(url.Values{"token": {"tok"}}, hdr); w.Code != 403 || len(w.Result().Cookies()) != 0 {
+			t.Errorf("post from elsewhere %q: %d", hdr, w.Code)
+		}
+	}
+}
+
+// A box that doesn't answer gets the unavailable page in a browser, and
+// plain text otherwise.
+func TestUnavailablePage(t *testing.T) {
+	sum := sha256.Sum256([]byte("tok"))
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"pi.b.boxes.example.com": {TokenHash: hex.EncodeToString(sum[:]), Port: 80}},
+		dial: func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("down") }}
+	for _, c := range []struct {
+		method, dest string
+		page, retry  bool
+	}{{"GET", "document", true, true}, {"POST", "document", true, false}, {"GET", "empty", false, false}} {
+		r := httptest.NewRequest(c.method, "https://pi.b.boxes.example.com/", nil)
+		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Sec-Fetch-Dest", c.dest)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != 502 || strings.Contains(body, "Neural link severed") != c.page || strings.Contains(body, `http-equiv="refresh"`) != c.retry {
+			t.Errorf("%s %s: %d\n%s", c.method, c.dest, w.Code, body)
+		}
 	}
 }
