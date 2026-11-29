@@ -68,12 +68,12 @@
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-acid-muted); }
-  /* Three heavy rules, each split once, at a different place. */
-  .rules { display: grid; gap: 6px; }
-  .rules span { height: 4px; background: linear-gradient(90deg, var(--on-acid) var(--a), transparent var(--a) calc(var(--a) + 12px), var(--on-acid) calc(var(--a) + 12px)); }
-  .rules span:nth-child(1) { --a: 62%; }
-  .rules span:nth-child(2) { --a: 18%; }
-  .rules span:nth-child(3) { --a: 41%; }
+  /* Rules in three equal columns over the same height, each denser than the last. */
+  .rules { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; height: 43px; }
+  .rules span { background: repeating-linear-gradient(var(--on-acid) 0 3px, transparent 3px var(--p)); }
+  .rules span:nth-child(1) { --p: 20px; }
+  .rules span:nth-child(2) { --p: 10px; }
+  .rules span:nth-child(3) { --p: 5px; }
   .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-acid) 0 1px, transparent 1px 8px); }
   .foot { display: grid; gap: 16px; }
   .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-acid-muted); }
