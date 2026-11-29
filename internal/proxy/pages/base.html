@@ -72,10 +72,9 @@
   /* Two pixel figures and the link between them; a page may sever it. */
   .linkbox { color: var(--on-signal-muted); }
   .link { display: flex; align-items: center; gap: 12px; }
-  .link svg { width: 30px; height: 50px; flex: none; }
-  .link .hollow rect { fill: none; stroke: currentColor; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
-  .link .solid rect { fill: currentColor; }
-  .link b { flex: 1; height: 3px; background: currentColor; margin-top: -10px; }
+  /* Drawn on a 16x26 pixel grid at 2px a pixel; the line meets the chests. */
+  .link svg { width: 32px; height: 52px; flex: none; fill: currentColor; fill-rule: evenodd; shape-rendering: crispEdges; }
+  .link b { flex: 1; height: 2px; background: currentColor; margin-top: -4px; }
   .fluff { margin: 12px 0 0; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: 0.06em; }
   .fluff i { display: inline-block; width: 7px; height: 12px; margin-left: 2px; vertical-align: -1px; background: currentColor; animation: caret 1s steps(1) infinite; }
   @keyframes caret { 50% { opacity: 0; } }
@@ -121,5 +120,6 @@
 </div>
 </body>
 </html>
-{{/* Two pixel figures and the line between them (the token page's "connecting"). */}}
-{{define "person"}}<svg class="{{.}}" viewBox="0 0 24 40"><rect x="8.75" y=".75" width="6.5" height="6.5"/><rect x=".75" y="10.75" width="3.5" height="14.5"/><rect x="8.75" y="10.75" width="6.5" height="14.5"/><rect x="19.75" y="10.75" width="3.5" height="14.5"/><rect x="6.75" y="28.75" width="4.5" height="10.5"/><rect x="12.75" y="28.75" width="4.5" height="10.5"/></svg>{{end}}
+{{/* Two pixel figures (the token page's "connecting"): the same shapes, one
+     outlined a pixel thick, one filled. */}}
+{{define "person"}}<svg viewBox="0 0 16 26">{{if eq . "hollow"}}<path d="M5 0h6v6h-6zM6 1h4v4h-4zM4 7h8v10h-8zM5 8h6v8h-6zM0 7h3v10h-3zM1 8h1v8h-1zM13 7h3v10h-3zM14 8h1v8h-1zM4 18h3v8h-3zM5 19h1v6h-1zM9 18h3v8h-3zM10 19h1v6h-1z"/>{{else}}<path d="M5 0h6v6h-6zM4 7h8v10h-8zM0 7h3v10h-3zM13 7h3v10h-3zM4 18h3v8h-3zM9 18h3v8h-3z"/>{{end}}</svg>{{end}}
