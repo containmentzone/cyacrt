@@ -16,7 +16,8 @@
     --bg: #000; --surface: #141618; --surface-raised: #1f2225;
     --hairline: #33383c; --line-strong: #70777c;
     --ink: #ecece6; --ink-muted: #9aa0a4;
-    --acid: #c8ff1a; --on-acid: #0a0b0c; --on-acid-muted: #3d4d00;
+    /* The page's one signal colour: acid, unless a page picks another. */
+    --signal: #c8ff1a; --signal-hover: #d8ff5c; --on-signal: #0a0b0c; --on-signal-muted: #3d4d00; --focus: #c8ff1a;
     --pulse: #f0186e; --pulse-text: #ff5c9a;
     --display: cyac-display, Inter, "Helvetica Neue", Arial, sans-serif;
     --sans: Inter, "Helvetica Neue", Arial, sans-serif;
@@ -43,41 +44,41 @@
   .btn {
     display: inline-flex; align-items: center; justify-content: center;
     min-height: 40px; padding: 0 20px; border: 0; border-radius: 0; cursor: pointer;
-    background: var(--acid); color: var(--on-acid); text-decoration: none;
+    background: var(--signal); color: var(--on-signal); text-decoration: none;
     font: 700 13px/16px var(--display); letter-spacing: 0.06em; text-transform: uppercase;
     transition: background 80ms linear;
   }
-  .btn:hover { background: #d8ff5c; }
-  :focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+  .btn:hover { background: var(--signal-hover); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-  /* One third: an acid box carrying all the decoration, in black ink. */
+  /* One third: a signal-coloured box carrying all the decoration, in black ink. */
   aside {
-    position: relative; overflow: hidden; background: var(--acid); color: var(--on-acid);
+    position: relative; overflow: hidden; background: var(--signal); color: var(--on-signal);
     display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
     margin: 24px; /* a box inside the frame, not the frame's edge */
   }
   .slug { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .slug b { font: 700 13px/16px var(--display); letter-spacing: 0.06em; margin-right: 4px; }
-  .slug span { border: 1px solid var(--on-acid); padding: 2px 6px; }
+  .slug span { border: 1px solid var(--on-signal); padding: 2px 6px; }
   /* A big code, registered with four plus marks instead of a box. */
   .figure { align-self: center; justify-self: start; position: relative; padding: 24px 28px; }
   .figure i { position: absolute; width: 15px; height: 15px;
-    background: linear-gradient(var(--on-acid), var(--on-acid)) center / 2px 100% no-repeat,
-                linear-gradient(var(--on-acid), var(--on-acid)) center / 100% 2px no-repeat; }
+    background: linear-gradient(var(--on-signal), var(--on-signal)) center / 2px 100% no-repeat,
+                linear-gradient(var(--on-signal), var(--on-signal)) center / 100% 2px no-repeat; }
   .figure i:nth-child(1) { top: 0; left: 0; } .figure i:nth-child(2) { top: 0; right: 0; }
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
-  .code-label { display: block; margin-top: 12px; color: var(--on-acid-muted); }
+  .code-label { display: block; margin-top: 12px; color: var(--on-signal-muted); }
   /* Rules in three equal columns over the same height, each denser than the last. */
   .rules { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; height: 43px; }
-  .rules span { background: repeating-linear-gradient(var(--on-acid) 0 3px, transparent 3px var(--p)); }
+  .rules span { background: repeating-linear-gradient(var(--on-signal) 0 3px, transparent 3px var(--p)); }
   .rules span:nth-child(1) { --p: 20px; }
   .rules span:nth-child(2) { --p: 10px; }
   .rules span:nth-child(3) { --p: 5px; }
-  .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-acid) 0 1px, transparent 1px 8px); }
+  .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-signal) 0 1px, transparent 1px 8px); }
   .foot { display: grid; gap: 16px; }
-  .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-acid-muted); }
-  .wordmark { font: 700 28px/1 var(--display); letter-spacing: -0.04em; color: var(--on-acid); text-transform: none; }
+  .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-signal-muted); }
+  .wordmark { font: 700 28px/1 var(--display); letter-spacing: -0.04em; color: var(--on-signal); text-transform: none; }
 
   @media (max-width: 760px) {
     body { padding: 16px; }

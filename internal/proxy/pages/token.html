@@ -3,6 +3,8 @@
 {{define "chip"}}Access / restricted{{end}}
 {{define "mark"}}SEC-401{{end}}
 {{define "style"}}
+  /* 401 is cobalt (white on blue), not acid. */
+  :root { --signal: #1a1cf5; --signal-hover: #3a3cff; --on-signal: #fff; --on-signal-muted: #c5c7ff; --focus: #8a8fff; }
   form { display: grid; gap: 8px; margin-top: 40px; }
   label { color: var(--ink-muted); }
   .field { display: flex; }
@@ -10,7 +12,7 @@
     flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-right: 0; border-radius: 0;
     background: var(--surface-raised); color: var(--ink); font: 400 14px var(--mono); letter-spacing: 0.08em;
   }
-  .field input:focus-visible { outline: 2px solid var(--acid); outline-offset: -2px; }
+  .field input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .field input[aria-invalid="true"] { border-color: var(--pulse); }
   .err { margin: 0; color: var(--pulse-text); }
 {{end}}
