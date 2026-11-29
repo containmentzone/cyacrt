@@ -70,14 +70,13 @@
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-signal-muted); }
   /* Two pixel figures and the link between them; a page may sever it. */
+  .linkbox { color: var(--on-signal-muted); }
   .link { display: flex; align-items: center; gap: 12px; }
-  .link svg { width: 24px; height: 40px; flex: none; shape-rendering: crispEdges; }
-  .link .hollow rect { fill: none; stroke: currentColor; stroke-width: 0.8; }
+  .link svg { width: 30px; height: 50px; flex: none; }
+  .link .hollow rect { fill: none; stroke: currentColor; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
   .link .solid rect { fill: currentColor; }
-  .link b { flex: 1; height: 3px; background: currentColor; margin-top: -8px; }
-  .link.severed b { background: linear-gradient(90deg, currentColor 40%, transparent 40% 60%, currentColor 60%); }
-  .fluff { margin: 12px 0 0; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: 0.06em; color: var(--on-signal); }
-  .fluff span { color: var(--on-signal-muted); }
+  .link b { flex: 1; height: 3px; background: currentColor; margin-top: -10px; }
+  .fluff { margin: 12px 0 0; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: 0.06em; }
   .fluff i { display: inline-block; width: 7px; height: 12px; margin-left: 2px; vertical-align: -1px; background: currentColor; animation: caret 1s steps(1) infinite; }
   @keyframes caret { 50% { opacity: 0; } }
   /* Rules in three equal columns: three lines, two between them, three again. */
@@ -112,10 +111,7 @@
 <aside aria-hidden="true">
   <div class="slug label"><b>CYAC:{{block "section" .}}PROXY{{end}}:{{.Code}}</b><span>{{block "chip" .}}Proxy{{end}}</span></div>
   <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{.Status}}</span></div>
-  <div class="linkbox">
-    <div class="link {{block "link" .}}{{end}}">{{template "person" "hollow"}}<b></b>{{template "person" "solid"}}</div>
-    <p class="fluff">{{block "fluff" .}}{{end}}<i></i></p>
-  </div>
+  {{block "linkbox" .}}<div></div>{{end}}
   <div class="foot">
     <div class="rules"><span></span><span></span><span></span></div>
     <div class="ticks"></div>
@@ -125,4 +121,5 @@
 </div>
 </body>
 </html>
-{{define "person"}}<svg class="{{.}}" viewBox="0 0 12 20"><rect x="4" y="0" width="4" height="4"/><rect x="0" y="5" width="3" height="8"/><rect x="4" y="5" width="4" height="8"/><rect x="9" y="5" width="3" height="8"/><rect x="3" y="13" width="2.5" height="7"/><rect x="6.5" y="13" width="2.5" height="7"/></svg>{{end}}
+{{/* Two pixel figures and the line between them (the token page's "connecting"). */}}
+{{define "person"}}<svg class="{{.}}" viewBox="0 0 24 40"><rect x="8.75" y=".75" width="6.5" height="6.5"/><rect x=".75" y="10.75" width="3.5" height="14.5"/><rect x="8.75" y="10.75" width="6.5" height="14.5"/><rect x="19.75" y="10.75" width="3.5" height="14.5"/><rect x="6.75" y="28.75" width="4.5" height="10.5"/><rect x="12.75" y="28.75" width="4.5" height="10.5"/></svg>{{end}}
