@@ -11,16 +11,15 @@ import (
 )
 
 // The proxy's own pages: the token prompt and "box unavailable". Each is
-// one response that loads and runs nothing; the one font they use
-// (ModeNine, subset to ASCII, with the readme its licence asks for) is
-// inlined.
+// one response that loads and runs nothing; the one font they ship
+// (Inter Bold for display, subset to ASCII, with its licence) is inlined.
 //
 //go:embed pages
 var pageFS embed.FS
 
 var (
 	fontURL = func() template.URL {
-		b, err := pageFS.ReadFile("pages/ModeNine.woff2")
+		b, err := pageFS.ReadFile("pages/Inter-Bold.woff2")
 		if err != nil {
 			panic(err)
 		}
@@ -33,6 +32,7 @@ var (
 // page is what the pages show.
 type page struct {
 	Font     template.URL
+	Code     int // the status code, which the decoration shows
 	Host     string
 	Action   string // token: where the form posts
 	Next     string // token: where to go once in
@@ -46,7 +46,7 @@ const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; f
 	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 func writePage(w http.ResponseWriter, code int, t *template.Template, p page) {
-	p.Font = fontURL
+	p.Font, p.Code = fontURL, code
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, p); err != nil {
 		log.Printf("proxy: page: %v", err)

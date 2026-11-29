@@ -1,39 +1,31 @@
-{{define "title"}}Neural link severed · cyac{{end}}
+{{define "title"}}Neural link severed{{end}}
 {{define "head"}}{{if .Retry}}
 <meta http-equiv="refresh" content="10">{{end}}{{end}}
+{{define "chip"}}Gateway{{end}}
+{{define "mark"}}SEC-502{{end}}
 {{define "style"}}
-  .status { display: flex; align-items: center; gap: 8px; margin: 0 0 20px; color: var(--pulse-text); }
-  .status i { width: 8px; height: 8px; border-radius: 999px; background: var(--pulse); }
-
+  .status { margin: 0 0 20px; color: var(--pulse-text); }
   /* Sequence log: tag, step, dot leaders, result. */
-  .log { margin: 32px 0 0; padding: 24px 0 0; border-top: 1px solid var(--hairline); list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
+  .log { margin: 40px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
   .log li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
-  .log .step { color: var(--ink); text-transform: none; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log .step { color: var(--ink); }
   .log .lead { flex: 1; min-width: 24px; border-bottom: 2px dotted var(--hairline); transform: translateY(-3px); }
   .log .lost { color: var(--pulse-text); }
-
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 32px; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 40px; }
   .retry { color: var(--ink-muted); }
 {{end}}
 {{define "body"}}
-<header class="slug"><b>CYAC:PROXY:502</b><span>Gateway</span><span class="host">{{.Host}}</span></header>
-<main>
-  <p class="status label"><i></i>Alert / ERR-502 · box not answering</p>
-  <h1>Neural link severed</h1>
-  <ol class="log label">
-    <li><span>[01]</span><span class="step">Route {{.Host}}</span><span class="lead"></span><span>OK</span></li>
-    <li><span>[02]</span><span class="step">Token</span><span class="lead"></span><span>OK</span></li>
-    <li><span>[03]</span><span class="step">Box</span><span class="lead"></span><span class="lost">No answer</span></li>
-  </ol>
-  <div class="actions">
-    <a class="btn" href="">Reconnect</a>
-    {{- if .Retry}}
-    <span class="retry label">Retrying every 10s</span>
-    {{- end}}
-  </div>
-</main>
-<footer>
-  <div class="ticks" aria-hidden="true"></div>
-  <p class="tagline">[ Everything runs on CyberAcme. ]<br>[ Or nothing runs at all. ]</p>
-</footer>
+    <p class="status label">Alert / ERR-502 · box not answering</p>
+    <h1>Neural link severed</h1>
+    <ol class="log label">
+      <li><span>[01]</span><span class="step">Route</span><span class="lead"></span><span>OK</span></li>
+      <li><span>[02]</span><span class="step">Token</span><span class="lead"></span><span>OK</span></li>
+      <li><span>[03]</span><span class="step">Box</span><span class="lead"></span><span class="lost">No answer</span></li>
+    </ol>
+    <div class="actions">
+      <a class="btn" href="">Reconnect</a>
+      {{- if .Retry}}
+      <span class="retry label">Retrying every 10s</span>
+      {{- end}}
+    </div>
 {{end}}

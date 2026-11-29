@@ -249,8 +249,8 @@ asks for the token (no basic-auth prompt) and posts it to
 `/__cyac/login` on the same host, which sets the cookie and goes back to
 the page it came from; a box that doesn't answer gets a "box
 unavailable" page that retries every 10 seconds. Scripts get plain text
-for both. The pages load and run nothing (one inlined font, ModeNine,
-with its readme next to it in `internal/proxy/pages`). The proxy strips its own credentials and
+for both. The pages load and run nothing (one inlined font, Inter Bold,
+with its licence next to it in `internal/proxy/pages`). The proxy strips its own credentials and
 any inbound `X-Cyac-*` headers before forwarding. Let's Encrypt
 certificates are requested on demand, at the first TLS handshake for an
 exposed host or the root domain and never for anything else; :80 only
