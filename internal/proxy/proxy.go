@@ -1,6 +1,8 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cyac expose` (see Hosts), and it carries that host's token. The root domain itself gets a splash page.
+// `cyac expose` (see Hosts), and it carries that host's token; a browser
+// without one gets a page asking for it (see askToken). The root domain
+// itself gets a splash page.
 //
 // Every host sits under one root domain, so to a browser they are all the
 // same site: cookies can be scoped to the root, and SameSite does nothing
@@ -354,8 +356,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	tok, fromHeader := tokenFrom(r)
 	if !validToken(h.TokenHash, tok) {
-		w.Header().Set("WWW-Authenticate", `Basic realm="cyac"`)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		askToken(w, r, r.URL.RequestURI(), tok != "")
 		return
 	}
 	// Browsers add the cookie, and remembered basic auth, to requests from
@@ -398,17 +399,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("proxy %s: %v", r.Host, err)
-			http.Error(w, "box unavailable", http.StatusBadGateway)
+			boxUnavailable(w, r)
 		},
 	}
 	rp.ServeHTTP(w, r)
 }
 
-// login trades ?token= for a cookie so browsers don't need basic auth.
+// login trades a token for a cookie, so browsers needn't send it again:
+// from the token page's form (POST token and next), or from a link
+// (GET ?token=, as `cyac expose` prints).
 func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
-	tok := r.URL.Query().Get("token")
+	var tok, next string
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		tok, next = r.URL.Query().Get("token"), "/"
+	case http.MethodPost:
+		// Only this host's own page may post here; a page elsewhere could
+		// otherwise sign the browser in with a token of its choosing.
+		if fromElsewhere(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		tok, next = r.PostForm.Get("token"), r.PostForm.Get("next")
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !validToken(hash, tok) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		askToken(w, r, next, tok != "")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -416,7 +440,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
 		MaxAge:   30 * 24 * 3600, // the token outlives browser restarts; regen revokes it
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, localPath(next), http.StatusSeeOther)
 }
 
 // tokenFrom accepts a bearer token, a basic-auth password, or the cookie.

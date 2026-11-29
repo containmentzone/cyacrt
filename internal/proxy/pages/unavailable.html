@@ -1,0 +1,28 @@
+{{define "title"}}Neural link severed{{end}}
+{{define "head"}}{{if .Retry}}
+<meta http-equiv="refresh" content="10">{{end}}{{end}}
+{{define "mark"}}SEC-502{{end}}
+{{define "style"}}
+  /* Sequence log: tag, step, dot leaders, result. */
+  .log { margin: 40px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
+  .log li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+  .log .step { color: var(--ink); }
+  .log .lead { flex: 1; min-width: 24px; border-bottom: 2px dotted var(--hairline); transform: translateY(-3px); }
+  .log .lost { color: var(--pulse-text); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 40px; }
+  .retry { color: var(--ink-muted); }
+{{end}}
+{{define "body"}}
+    <h1>Neural link severed</h1>
+    <ol class="log label">
+      <li><span>[01]</span><span class="step">Route</span><span class="lead"></span><span>OK</span></li>
+      <li><span>[02]</span><span class="step">Token</span><span class="lead"></span><span>OK</span></li>
+      <li><span>[03]</span><span class="step">Box</span><span class="lead"></span><span class="lost">No answer</span></li>
+    </ol>
+    <div class="actions">
+      <a class="btn" href="">Reconnect</a>
+      {{- if .Retry}}
+      <span class="retry label">Retrying every 10s</span>
+      {{- end}}
+    </div>
+{{end}}

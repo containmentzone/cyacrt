@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+{{- block "head" .}}{{end}}
+<title>{{template "title" .}}</title>
+<style>
+  /* CyAc, Void theme. The one shipped face is Inter Bold, subset to ASCII,
+     for display (see Inter-LICENSE.txt); text and markings use Inter and
+     DM Mono if installed. */
+  @font-face { font-family: cyac-display; src: url({{.Font}}) format("woff2"); font-weight: 700; font-display: block; }
+  :root {
+    --bg: #000; --surface: #141618; --surface-raised: #1f2225;
+    --hairline: #33383c; --line-strong: #70777c;
+    --ink: #ecece6; --ink-muted: #9aa0a4;
+    /* The page's one signal colour: acid, unless a page picks another. */
+    --signal: #c8ff1a; --signal-hover: #d8ff5c; --on-signal: #0a0b0c; --on-signal-muted: #3d4d00; --focus: #c8ff1a;
+    --pulse: #f0186e; --pulse-text: #ff5c9a;
+    --display: cyac-display, Inter, "Helvetica Neue", Arial, sans-serif;
+    --sans: Inter, "Helvetica Neue", Arial, sans-serif;
+    --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+    color: var(--ink); font: 400 14px/20px var(--sans);
+  }
+  /* The page sits in 80% of the screen, black space around it. */
+  .frame { width: 80vw; min-height: 80vh; min-height: 80dvh; display: grid; grid-template-columns: 2fr 1fr; border: 1px solid var(--hairline); }
+  .label { font: 500 11px/14px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+
+  /* Two thirds: the content, plain. */
+  main { display: grid; grid-template-rows: auto 1fr; gap: 48px; padding: 48px 56px; min-width: 0; }
+  .host { margin: 0; color: var(--ink-muted); text-transform: none; letter-spacing: 0.02em; }
+  .content { align-self: center; width: 100%; max-width: 560px; }
+  h1 {
+    margin: 0; font: 700 clamp(36px, 5.6vw, 72px)/0.95 var(--display);
+    letter-spacing: -0.03em; text-transform: uppercase; overflow-wrap: anywhere;
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 40px; padding: 0 20px; border: 0; border-radius: 0; cursor: pointer;
+    background: var(--signal); color: var(--on-signal); text-decoration: none;
+    font: 700 13px/16px var(--display); letter-spacing: 0.06em; text-transform: uppercase;
+    transition: background 80ms linear;
+  }
+  .btn:hover { background: var(--signal-hover); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* One third: a signal-coloured box carrying all the decoration, in black ink. */
+  aside {
+    position: relative; overflow: hidden; background: var(--signal); color: var(--on-signal);
+    display: grid; grid-template-rows: 1fr auto auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
+    margin: 24px; /* a box inside the frame, not the frame's edge */
+  }
+  /* A big code, registered with four plus marks instead of a box. */
+  .figure { align-self: center; justify-self: start; position: relative; padding: 24px 28px; }
+  .figure i { position: absolute; width: 15px; height: 15px;
+    background: linear-gradient(var(--on-signal), var(--on-signal)) center / 2px 100% no-repeat,
+                linear-gradient(var(--on-signal), var(--on-signal)) center / 100% 2px no-repeat; }
+  .figure i:nth-child(1) { top: 0; left: 0; } .figure i:nth-child(2) { top: 0; right: 0; }
+  .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
+  .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
+  .code-label { display: block; margin-top: 12px; color: var(--on-signal-muted); }
+  /* Two pixel figures and the link between them; a page may sever it. */
+  .linkbox { color: var(--on-signal-muted); }
+  .link { display: flex; align-items: center; gap: 12px; }
+  /* Drawn on a 16x26 pixel grid at 2px a pixel; the line meets the chests. */
+  .link svg { width: 32px; height: 52px; flex: none; fill: currentColor; fill-rule: evenodd; shape-rendering: crispEdges; }
+  .link b { flex: 1; height: 2px; background: currentColor; margin-top: -4px; }
+  .fluff { margin: 12px 0 0; text-align: center; font: 500 8px/11px var(--mono); letter-spacing: 0.04em; }
+  .fluff i { display: inline-block; width: 0.6em; height: 1em; margin-left: 0.2em; vertical-align: -0.1em; background: currentColor; animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
+  /* Rules in three equal columns: three lines, two between them, three again. */
+  .rules { display: grid; grid-template-columns: repeat(3, 1fr); height: 35px; }
+  .rules span { background: linear-gradient(var(--on-signal) 0 5px, transparent 5px) 0 0 / 100% 15px repeat-y; }
+  .rules span:nth-child(2) { background-position: 0 7.5px; }
+  .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-signal) 0 1px, transparent 1px 8px); }
+  .foot { display: grid; gap: 16px; }
+  .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-signal-muted); }
+  .wordmark { font: 700 28px/1 var(--display); letter-spacing: -0.04em; color: var(--on-signal); text-transform: none; }
+
+  @media (max-width: 760px) {
+    body { padding: 16px; }
+    .frame { width: 100%; min-height: 0; grid-template-columns: 1fr; grid-template-rows: auto auto; }
+    aside { order: -1; margin: 12px 12px 0; padding: 20px 16px; grid-template-rows: auto; }
+    .figure, .linkbox, .rules, .ticks { display: none; }
+    main { padding: 32px 16px; gap: 32px; }
+    .content { align-self: start; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+{{template "style" .}}
+</style>
+</head>
+<body>
+<div class="frame">
+<main>
+  <p class="host label">{{.Host}}</p>
+  <div class="content">
+{{template "body" .}}
+  </div>
+</main>
+<aside aria-hidden="true">
+  <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{.Status}}</span></div>
+  {{block "linkbox" .}}<div></div>{{end}}
+  <div class="foot">
+    <div class="rules"><span></span><span></span><span></span></div>
+    <div class="ticks"></div>
+    <div class="foot-row label"><span class="wordmark">CyAc</span><span>{{block "mark" .}}SEC-00{{end}}</span></div>
+  </div>
+</aside>
+</div>
+</body>
+</html>
+{{/* Two pixel figures (the token page's "connecting"): the same shapes, one
+     outlined a pixel thick, one filled. */}}
+{{define "person"}}<svg viewBox="0 0 16 26">{{if eq . "hollow"}}<path d="M5 0h6v6h-6zM6 1h4v4h-4zM4 7h8v10h-8zM5 8h6v8h-6zM0 7h3v10h-3zM1 8h1v8h-1zM13 7h3v10h-3zM14 8h1v8h-1zM4 18h3v8h-3zM5 19h1v6h-1zM9 18h3v8h-3zM10 19h1v6h-1z"/>{{else}}<path d="M5 0h6v6h-6zM4 7h8v10h-8zM0 7h3v10h-3zM13 7h3v10h-3zM4 18h3v8h-3zM9 18h3v8h-3z"/>{{end}}</svg>{{end}}
