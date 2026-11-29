@@ -421,7 +421,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-		tok, next = r.PostFormValue("token"), r.PostFormValue("next")
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		tok, next = r.PostForm.Get("token"), r.PostForm.Get("next")
 	default:
 		w.Header().Set("Allow", "GET, HEAD, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -364,6 +364,12 @@ func TestTokenPage(t *testing.T) {
 		!strings.Contains(w.Body.String(), `value="/x"`) {
 		t.Errorf("wrong token: %d %q", w.Code, w.Result().Cookies())
 	}
+	// A body that doesn't parse sets nothing, even with a valid token in it.
+	r = httptest.NewRequest("POST", host+loginPath, strings.NewReader("token=tok&next=%zz"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if w := serve(r, own); w.Code != 400 || len(w.Result().Cookies()) != 0 {
+		t.Errorf("malformed form: %d %q", w.Code, w.Result().Cookies())
+	}
 	// Another host's page can't post a token here, right or wrong.
 	for _, hdr := range []map[string]string{
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
