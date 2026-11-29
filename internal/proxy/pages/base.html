@@ -69,12 +69,10 @@
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-signal-muted); }
-  /* Rules in three equal columns over the same height, each denser than the last. */
-  .rules { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; height: 43px; }
-  .rules span { background: repeating-linear-gradient(var(--on-signal) 0 3px, transparent 3px var(--p)); }
-  .rules span:nth-child(1) { --p: 20px; }
-  .rules span:nth-child(2) { --p: 10px; }
-  .rules span:nth-child(3) { --p: 5px; }
+  /* Rules in three equal columns: three lines, two between them, three again. */
+  .rules { display: grid; grid-template-columns: repeat(3, 1fr); height: 35px; }
+  .rules span { background: linear-gradient(var(--on-signal) 0 5px, transparent 5px) 0 0 / 100% 15px repeat-y; }
+  .rules span:nth-child(2) { background-position: 0 7.5px; }
   .ticks { height: 10px; background: repeating-linear-gradient(90deg, var(--on-signal) 0 1px, transparent 1px 8px); }
   .foot { display: grid; gap: 16px; }
   .foot-row { display: flex; justify-content: space-between; align-items: baseline; color: var(--on-signal-muted); }
