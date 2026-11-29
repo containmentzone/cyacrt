@@ -54,7 +54,7 @@
   /* One third: a signal-coloured box carrying all the decoration, in black ink. */
   aside {
     position: relative; overflow: hidden; background: var(--signal); color: var(--on-signal);
-    display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
+    display: grid; grid-template-rows: auto 1fr auto auto; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 40px 32px; min-width: 0;
     margin: 24px; /* a box inside the frame, not the frame's edge */
   }
   .slug { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -69,6 +69,17 @@
   .figure i:nth-child(3) { bottom: 0; left: 0; } .figure i:nth-child(4) { bottom: 0; right: 0; }
   .code { display: block; font: 700 clamp(64px, 7.5vw, 144px)/0.8 var(--display); letter-spacing: -0.05em; }
   .code-label { display: block; margin-top: 12px; color: var(--on-signal-muted); }
+  /* Two pixel figures and the link between them; a page may sever it. */
+  .link { display: flex; align-items: center; gap: 12px; }
+  .link svg { width: 24px; height: 40px; flex: none; shape-rendering: crispEdges; }
+  .link .hollow rect { fill: none; stroke: currentColor; stroke-width: 0.8; }
+  .link .solid rect { fill: currentColor; }
+  .link b { flex: 1; height: 3px; background: currentColor; margin-top: -8px; }
+  .link.severed b { background: linear-gradient(90deg, currentColor 40%, transparent 40% 60%, currentColor 60%); }
+  .fluff { margin: 12px 0 0; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: 0.06em; color: var(--on-signal); }
+  .fluff span { color: var(--on-signal-muted); }
+  .fluff i { display: inline-block; width: 7px; height: 12px; margin-left: 2px; vertical-align: -1px; background: currentColor; animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
   /* Rules in three equal columns: three lines, two between them, three again. */
   .rules { display: grid; grid-template-columns: repeat(3, 1fr); height: 35px; }
   .rules span { background: linear-gradient(var(--on-signal) 0 5px, transparent 5px) 0 0 / 100% 15px repeat-y; }
@@ -82,11 +93,11 @@
     body { padding: 16px; }
     .frame { width: 100%; min-height: 0; grid-template-columns: 1fr; grid-template-rows: auto auto; }
     aside { order: -1; margin: 12px 12px 0; padding: 20px 16px; grid-template-rows: auto auto; }
-    .figure, .rules, .ticks { display: none; }
+    .figure, .linkbox, .rules, .ticks { display: none; }
     main { padding: 32px 16px; gap: 32px; }
     .content { align-self: start; }
   }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 {{template "style" .}}
 </style>
 </head>
@@ -101,6 +112,10 @@
 <aside aria-hidden="true">
   <div class="slug label"><b>CYAC:{{block "section" .}}PROXY{{end}}:{{.Code}}</b><span>{{block "chip" .}}Proxy{{end}}</span></div>
   <div class="figure"><i></i><i></i><i></i><i></i><span class="code">{{.Code}}</span><span class="code-label label">{{.Status}}</span></div>
+  <div class="linkbox">
+    <div class="link {{block "link" .}}{{end}}">{{template "person" "hollow"}}<b></b>{{template "person" "solid"}}</div>
+    <p class="fluff">{{block "fluff" .}}{{end}}<i></i></p>
+  </div>
   <div class="foot">
     <div class="rules"><span></span><span></span><span></span></div>
     <div class="ticks"></div>
@@ -110,3 +125,4 @@
 </div>
 </body>
 </html>
+{{define "person"}}<svg class="{{.}}" viewBox="0 0 12 20"><rect x="4" y="0" width="4" height="4"/><rect x="0" y="5" width="3" height="8"/><rect x="4" y="5" width="4" height="8"/><rect x="9" y="5" width="3" height="8"/><rect x="3" y="13" width="2.5" height="7"/><rect x="6.5" y="13" width="2.5" height="7"/></svg>{{end}}

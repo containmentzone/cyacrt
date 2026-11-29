@@ -2,9 +2,10 @@
 {{define "section"}}GATE{{end}}
 {{define "chip"}}Access / restricted{{end}}
 {{define "mark"}}SEC-401{{end}}
+{{define "fluff"}}GATE READY<br><span>***HANDSHAKE START***</span><br><span>***LINK WHEN READY***</span><br>have a nice run{{end}}
 {{define "style"}}
-  /* 401 is cobalt (white on blue), not acid. */
-  :root { --signal: #1a1cf5; --signal-hover: #3a3cff; --on-signal: #fff; --on-signal-muted: #c5c7ff; --focus: #8a8fff; }
+  /* 401 is blue (white on blue), not acid. */
+  :root { --signal: #0f5abb; --signal-hover: #1a6ad4; --on-signal: #fff; --on-signal-muted: #b8d0f5; --focus: #5b92e6; }
   form { display: grid; gap: 8px; margin-top: 40px; }
   label { color: var(--ink-muted); }
   .field { display: flex; }
