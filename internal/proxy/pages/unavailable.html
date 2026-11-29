@@ -3,90 +3,32 @@
 <meta http-equiv="refresh" content="10">{{end}}{{end}}
 {{define "style"}}
   .status { display: flex; align-items: center; gap: 8px; margin: 0 0 20px; color: var(--pulse-text); }
-  .status i { width: 8px; height: 8px; border-radius: 999px; background: var(--pulse); animation: blink 1s steps(1) infinite; }
-  @keyframes blink { 50% { opacity: 0.2; } }
-
-  /* The heading glitches once on arrival: two offset copies, cut into bands. */
-  h1 { position: relative; }
-  h1::before, h1::after {
-    content: attr(data-text); position: absolute; inset: 0; pointer-events: none;
-    opacity: 0; animation: glitch 420ms linear 120ms 1;
-  }
-  h1::before { color: var(--pulse); transform: translateX(-4px); }
-  h1::after { color: var(--ink-muted); transform: translateX(4px); animation-delay: 160ms; }
-  @keyframes glitch {
-    0%   { opacity: 1; clip-path: inset(0 0 72% 0); }
-    25%  { opacity: 1; clip-path: inset(40% 0 38% 0); }
-    50%  { opacity: 1; clip-path: inset(78% 0 0 0); }
-    75%  { opacity: 1; clip-path: inset(14% 0 62% 0); }
-    100% { opacity: 0; clip-path: inset(0 0 100% 0); }
-  }
-
-  /* A live trace that snaps, then a dead line. */
-  .trace { display: block; width: 100%; height: auto; margin: 32px 0; overflow: visible; }
-  .trace .live { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: miter;
-    stroke-dasharray: 700; stroke-dashoffset: 700; animation: draw 600ms cubic-bezier(.2,.9,.3,1) forwards; }
-  .trace .dead { fill: none; stroke: var(--line-strong); stroke-width: 2; stroke-dasharray: 2 6; }
-  .trace .shard { stroke: var(--pulse); stroke-width: 2; }
-  .trace text { fill: var(--ink-muted); font: 500 11px var(--mono); letter-spacing: 0.08em; }
-  .trace .cut { fill: var(--pulse); font: 400 13px var(--display); letter-spacing: 0.06em; }
-  @keyframes draw { to { stroke-dashoffset: 0; } }
-
-  .grid { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: end; }
+  .status i { width: 8px; height: 8px; border-radius: 999px; background: var(--pulse); }
 
   /* Sequence log: tag, step, dot leaders, result. */
-  .log { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
+  .log { margin: 32px 0 0; padding: 24px 0 0; border-top: 1px solid var(--hairline); list-style: none; display: grid; gap: 6px; color: var(--ink-muted); }
   .log li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
   .log .step { color: var(--ink); text-transform: none; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log .lead { flex: 1; min-width: 24px; border-bottom: 2px dotted var(--hairline); transform: translateY(-3px); }
   .log .lost { color: var(--pulse-text); }
 
-  /* Signal strength, decaying to nothing; each bar carries its index. */
-  .bars { display: flex; align-items: flex-end; gap: 14px; padding-top: 16px; height: 72px; }
-  .bars span { position: relative; width: 10px; background: var(--surface-raised); border-top: 2px solid var(--line-strong); }
-  .bars span::before { content: attr(data-i); position: absolute; bottom: 100%; left: 50%; transform: translate(-50%, -4px);
-    font: 500 11px/1 var(--mono); color: var(--ink-muted); }
-  .bars span.off { border-top-color: var(--hairline); background: none; border-left: 1px dashed var(--hairline); }
-
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 32px; }
-  .retry { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
-  .retry b { display: block; width: 96px; height: 4px; background: var(--hairline); position: relative; overflow: hidden; }
-  .retry b::after { content: ""; position: absolute; inset: 0; background: var(--ink-muted); transform-origin: left;
-    animation: count 10s linear forwards; }
-  @keyframes count { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-
-  @media (max-width: 560px) {
-    .grid { grid-template-columns: 1fr; }
-    .bars { display: none; }
-  }
+  .retry { color: var(--ink-muted); }
 {{end}}
 {{define "body"}}
-<header class="slug"><b>CYAC:PROXY:502</b><span>Gateway</span><span>Upstream</span><span class="host">{{.Host}}</span></header>
+<header class="slug"><b>CYAC:PROXY:502</b><span>Gateway</span><span class="host">{{.Host}}</span></header>
 <main>
-  <p class="status label"><i></i>Alert / ERR-502 · no carrier</p>
-  <h1 data-text="Neural link severed">Neural link severed</h1>
-  <svg class="trace" viewBox="0 0 720 96" role="img" aria-label="A signal trace that breaks off">
-    <path class="live" d="M0 56H64l8-0 6-30 10 54 8-24H170l6 0 6-18 8 34 6-16H262l6-40 10 64 6-24h30l6-10 4 18 5-14"/>
-    <path class="shard" d="M346 30l10 8M352 70l14-6M372 44l6 10"/>
-    <text class="cut" x="384" y="61">X</text>
-    <path class="dead" d="M410 56H720"/>
-    <text x="0" y="94">RX ▲ 0412</text>
-    <text x="620" y="94">RX ▼ 0000</text>
-  </svg>
-  <div class="grid">
-    <ol class="log label">
-      <li><span>[01]</span><span class="step">Route {{.Host}}</span><span class="lead"></span><span>OK</span></li>
-      <li><span>[02]</span><span class="step">Token</span><span class="lead"></span><span>OK</span></li>
-      <li><span>[03]</span><span class="step">Carrier</span><span class="lead"></span><span class="lost">Lost</span></li>
-    </ol>
-    <div class="bars" aria-hidden="true">
-      <span data-i="08" style="height:64px"></span><span data-i="07" style="height:40px"></span><span data-i="06" style="height:22px"></span><span data-i="05" style="height:10px"></span><span data-i="04" class="off" style="height:4px"></span><span data-i="03" class="off" style="height:4px"></span><span data-i="02" class="off" style="height:4px"></span><span data-i="01" class="off" style="height:4px"></span>
-    </div>
-  </div>
+  <p class="status label"><i></i>Alert / ERR-502 · box not answering</p>
+  <h1>Neural link severed</h1>
+  <ol class="log label">
+    <li><span>[01]</span><span class="step">Route {{.Host}}</span><span class="lead"></span><span>OK</span></li>
+    <li><span>[02]</span><span class="step">Token</span><span class="lead"></span><span>OK</span></li>
+    <li><span>[03]</span><span class="step">Box</span><span class="lead"></span><span class="lost">No answer</span></li>
+  </ol>
   <div class="actions">
     <a class="btn" href="">Reconnect</a>
     {{- if .Retry}}
-    <span class="retry label">Auto-retry <b></b> 10s</span>
+    <span class="retry label">Retrying every 10s</span>
     {{- end}}
   </div>
 </main>

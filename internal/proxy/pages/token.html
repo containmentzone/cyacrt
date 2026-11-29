@@ -9,16 +9,6 @@
   .reg:nth-of-type(1) { top: -24px; left: -24px; } .reg:nth-of-type(2) { top: -24px; right: -24px; }
   .reg:nth-of-type(3) { bottom: -24px; left: -24px; } .reg:nth-of-type(4) { bottom: -24px; right: -24px; }
 
-  /* An ordered dot field along the top edge, thinning out to the right. */
-  .dither { height: 48px; border-bottom: 1px solid var(--hairline); position: relative;
-    background:
-      radial-gradient(circle, var(--line-strong) 1.2px, transparent 1.6px) 0 0 / 6px 6px,
-      radial-gradient(circle, var(--line-strong) 1.2px, transparent 1.6px) 3px 3px / 6px 6px;
-    -webkit-mask-image: linear-gradient(90deg, #000 10%, rgba(0,0,0,.5) 45%, transparent 85%);
-    mask-image: linear-gradient(90deg, #000 10%, rgba(0,0,0,.5) 45%, transparent 85%); }
-  .tag { position: absolute; top: 16px; right: 24px; display: flex; gap: 16px; color: var(--ink-muted); }
-  .tag b { font-weight: 500; color: var(--ink); }
-
   .inner { padding: 32px 24px 24px; display: grid; gap: 16px; }
   h1 { font-size: clamp(28px, 6.4vw, 40px); }
   .lede { margin: 0; color: var(--ink-muted); }
@@ -46,8 +36,6 @@
 <main>
   <section class="panel" aria-labelledby="t">
     <span class="reg" aria-hidden="true"></span><span class="reg" aria-hidden="true"></span><span class="reg" aria-hidden="true"></span><span class="reg" aria-hidden="true"></span>
-    <div class="dither" aria-hidden="true"></div>
-    <div class="tag label" aria-hidden="true"><span>ID <b>401</b></span><span>REV.1</span></div>
     <div class="inner">
       <h1 id="t">Establish neural link</h1>
       <p class="lede">This host is closed. Enter its access token to connect.</p>
