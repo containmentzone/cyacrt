@@ -273,8 +273,8 @@ runs the flow and sends it back with a ticket for that host and that
 nonce, good for a minute and once. The box host trades both for its own
 `__Host-cyac_session` cookie, checked like the token cookie (not from
 other hosts' pages) and stripped before the box. Sessions last 12 hours,
-are signed with a key in the proxy's state dir (`oidc.key`; delete it to
-end them all) and aren't stored, so leaving the group takes effect at the
+are signed with a key in the proxy's state dir (`oidc.key`; to end them
+all, stop the proxy, delete it and start the proxy again) and aren't stored, so leaving the group takes effect at the
 next sign-in. The issuer is first asked for its configuration at the
 first sign-in, so tokens keep working while it is down. An Authorization
 header on a request signed in that way is the box's own and passes
@@ -393,7 +393,7 @@ cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
 cyac expose web app=8000           # https://app.web.… and the image's defaults; prints their tokens
 cyac regen web app                  # a new token for app.web.…
-cyac expose --no-token web          # OIDC sign-in only
+cyac expose --no-token web app=8000  # the same, OIDC sign-in only
 cyac unexpose web
 cyac stop web
 ```

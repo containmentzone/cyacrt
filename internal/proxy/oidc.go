@@ -55,6 +55,10 @@ const (
 	groupsClaim   = "groups"
 )
 
+// issuerClient talks to the issuer: discovery, its keys and the code
+// exchange. A hung issuer mustn't hold sign-ins forever.
+var issuerClient = &http.Client{Timeout: 30 * time.Second}
+
 // OIDC is the proxy's one OpenID Connect client. Anyone in Group may use
 // every exposed host.
 type OIDC struct {
@@ -94,9 +98,8 @@ func (o *OIDC) discover(ctx context.Context) error {
 	if o.verifier != nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	p, err := oidc.NewProvider(ctx, o.Issuer)
+	// The provider keeps the client for fetching keys later.
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, issuerClient), o.Issuer)
 	if err != nil {
 		return err
 	}
@@ -242,7 +245,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign-in is unavailable", http.StatusBadGateway)
 		return
 	}
-	tok, err := o.config(s.Domain).Exchange(r.Context(), q.Get("code"), oauth2.VerifierOption(f.Verifier))
+	tok, err := o.config(s.Domain).Exchange(oidc.ClientContext(r.Context(), issuerClient), q.Get("code"), oauth2.VerifierOption(f.Verifier))
 	if err != nil {
 		log.Printf("oidc: exchange: %v", err)
 		http.Error(w, "sign-in failed", http.StatusForbidden)
