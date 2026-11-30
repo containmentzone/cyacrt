@@ -42,7 +42,7 @@ func TestTable(t *testing.T) {
 	if err := SaveRoute(routes, "a", &Route{Ports: map[string]int{"web": 8080}, Tokens: map[string]string{"web": "ta"}}); err != nil {
 		t.Fatal(err)
 	}
-	// "old" has no token: not served.
+	// "old" has no token: served, to OIDC sessions only.
 	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000, "old": 1},
 		Tokens: map[string]string{"ui": "tui", "api": "tapi"}}); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,10 @@ func TestTable(t *testing.T) {
 			t.Errorf("%s: %+v, %v", host, tg, ok)
 		}
 	}
-	for _, host := range []string{"b.boxes.example.com", "x.b.boxes.example.com", "old.b.boxes.example.com", "web.gone.boxes.example.com"} {
+	if tg, ok := s.Lookup("old.b.boxes.example.com"); !ok || tg.TokenHash != "" {
+		t.Errorf("old: %+v, %v", tg, ok)
+	}
+	for _, host := range []string{"b.boxes.example.com", "x.b.boxes.example.com", "web.gone.boxes.example.com"} {
 		if _, ok := s.Lookup(host); ok {
 			t.Errorf("served %s", host)
 		}

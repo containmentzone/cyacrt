@@ -1,8 +1,9 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cyac expose` (see Hosts), and it carries that host's token; a browser
-// without one gets a page asking for it (see askToken). The root domain
-// itself gets a splash page.
+// `cyac expose` (see Hosts), and it carries that host's token or, with
+// OIDC on, a session for that host (see oidc.go); a browser without
+// either gets a page asking for it (see unauthorized). The root domain
+// itself gets a splash page, and OIDC's callback.
 //
 // Every host sits under one root domain, so to a browser they are all the
 // same site: cookies can be scoped to the root, and SameSite does nothing
@@ -57,7 +58,7 @@ type Route struct {
 	Ports map[string]int `json:"ports,omitempty"`
 	// Tokens maps the same names to their bearer tokens, kept until
 	// regenerated (the route file is root's, 0600). A name without one
-	// isn't served.
+	// takes OIDC sessions only.
 	Tokens map[string]string `json:"tokens,omitempty"`
 }
 
@@ -77,7 +78,7 @@ func Host(name, box, domain string) string {
 }
 
 // Target is where an exposed host goes: a port on a box's own address,
-// and the hash of the host's token.
+// and the hash of the host's token, if it has one.
 type Target struct {
 	Box       string
 	Addr      netip.AddrPort
@@ -123,14 +124,12 @@ func (t *Table) Reload() error {
 			continue
 		}
 		for pname, port := range r.Ports {
-			tok := r.Tokens[pname]
-			if tok == "" {
-				continue
+			tg := Target{Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port))}
+			if tok := r.Tokens[pname]; tok != "" {
+				sum := sha256.Sum256([]byte(tok))
+				tg.TokenHash = hex.EncodeToString(sum[:])
 			}
-			sum := sha256.Sum256([]byte(tok))
-			hosts[Host(pname, name, t.Domain)] = Target{
-				Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port)), TokenHash: hex.EncodeToString(sum[:]),
-			}
+			hosts[Host(pname, name, t.Domain)] = tg
 		}
 	}
 	t.mu.Lock()
@@ -147,8 +146,8 @@ func (t *Table) Lookup(host string) (Target, bool) {
 	return tg, ok
 }
 
-// Exposed is what the proxy knows of an exposed host: its token hash,
-// and the port behind it, which keeps connections to an old port out of
+// Exposed is what the proxy knows of an exposed host: its token hash
+// (empty if it has none), and the port behind it, which keeps connections to an old port out of
 // the pool when it changes.
 type Exposed struct {
 	TokenHash string `json:"token_hash"`
@@ -177,6 +176,7 @@ const staleAfter = 15 * time.Second
 type Server struct {
 	Domain string // the root domain
 	Broker string // the daemon's broker socket
+	OIDC   *OIDC  // sign-in with OpenID Connect, if set
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -338,9 +338,16 @@ func (s *Server) HostPolicy(_ context.Context, host string) error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
-	if s.isRoot(r.Host) && r.URL.Path == "/" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(splash)
+	if s.isRoot(r.Host) {
+		switch {
+		case r.URL.Path == "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(splash)
+		case s.OIDC != nil && strings.HasPrefix(r.URL.Path, oidcPrefix):
+			s.oidcRoot(w, r)
+		default:
+			http.NotFound(w, r)
+		}
 		return
 	}
 	h, ok := s.lookup(r.Host)
@@ -349,20 +356,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.URL.Path == loginPath {
-		s.login(w, r, h.TokenHash)
+	switch {
+	case r.URL.Path == loginPath:
+		s.login(w, r, h)
+		return
+	case s.OIDC != nil && r.URL.Path == oidcPrefix+"start":
+		s.oidcStart(w, r, r.URL.Query().Get("next"))
+		return
+	case s.OIDC != nil && r.URL.Path == oidcPrefix+"finish":
+		s.oidcFinish(w, r)
 		return
 	}
 
 	tok, fromHeader := tokenFrom(r)
-	if !validToken(h.TokenHash, tok) {
-		askToken(w, r, r.URL.RequestURI(), tok != "")
+	byToken := validToken(h.TokenHash, tok)
+	if !byToken && !s.OIDC.session(r) {
+		s.unauthorized(w, r, h, r.URL.RequestURI(), tok != "")
 		return
 	}
-	// Browsers add the cookie, and remembered basic auth, to requests from
-	// any host under the root, box or not; only this host's own pages may
-	// use them. A bearer token is never added for you.
-	bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+	// Browsers add the cookies, and remembered basic auth, to requests
+	// from any host under the root, box or not; only this host's own pages
+	// may use them. A bearer token is never added for you.
+	bearer := byToken && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !bearer && fromElsewhere(r) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
@@ -381,11 +396,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					pr.Out.Header.Del(k)
 				}
 			}
-			// Our credentials are for the proxy, not the box.
-			if fromHeader {
+			// Our credentials are for the proxy, not the box. Another
+			// Authorization header is the box's own.
+			if byToken && fromHeader {
 				pr.Out.Header.Del("Authorization")
 			}
-			stripCookies(pr.Out, cookieName)
+			stripCookies(pr.Out, cookieName, sessionCookie, nonceCookie)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Origin-Agent-Cluster") // ours is already set
@@ -408,7 +424,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // login trades a token for a cookie, so browsers needn't send it again:
 // from the token page's form (POST token and next), or from a link
 // (GET ?token=, as `cyac expose` prints).
-func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
+func (s *Server) login(w http.ResponseWriter, r *http.Request, h Exposed) {
 	var tok, next string
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -431,8 +447,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !validToken(hash, tok) {
-		askToken(w, r, next, tok != "")
+	if !validToken(h.TokenHash, tok) {
+		s.unauthorized(w, r, h, next, tok != "")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{

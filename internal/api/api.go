@@ -40,8 +40,13 @@ type Route struct {
 // Expose replaces the box's route. Each named port answers at
 // <name>.<box>.<root domain>.
 // Ports go on top of the image's default exposes (see box.Box.Expose).
+//
+// With NoToken, none of the box's hosts take a token, only OIDC sessions;
+// otherwise each keeps its token, or lack of one, and a new one gets one.
+// Regen gives hosts tokens again.
 type Expose struct {
-	Ports map[string]int `json:"ports"`
+	Ports   map[string]int `json:"ports"`
+	NoToken bool           `json:"no_token,omitempty"`
 }
 
 // Exposed answers Expose and Regen.
@@ -49,14 +54,15 @@ type Exposed struct {
 	Hosts map[string]Host `json:"hosts"`
 }
 
-// Host is one exposed host: the port in the box and the token it takes.
+// Host is one exposed host: the port in the box and the token it takes,
+// if any; without one, it takes OIDC sessions only.
 type Host struct {
 	Port  int    `json:"port"`
-	Token string `json:"token"`
+	Token string `json:"token,omitempty"`
 }
 
-// Regen gives the named ports of an exposed box new tokens; no names
-// means all of them.
+// Regen gives the named ports of an exposed box new tokens, whether they
+// had one or not; no names means all of them.
 type Regen struct {
 	Names []string `json:"names"`
 }

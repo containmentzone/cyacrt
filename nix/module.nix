@@ -13,6 +13,7 @@ self:
 let
   cfg = config.services.cyac;
   localCA = cfg.proxy.localCA;
+  oidc = cfg.proxy.oidc;
   ownCA = localCA.enable && localCA.certFile != null;
   # For the generated cybox@ and cyservice@ units: added to them, not
   # replacing them.
@@ -137,6 +138,47 @@ in
         };
       };
 
+      oidc = {
+        enable = lib.mkEnableOption ''
+          sign-in with OpenID Connect (e.g. Keycloak) on every exposed host,
+          next to their tokens; `cyac expose --no-token` makes a host take
+          sign-in only. There is one client, whose redirect URI is
+          https://<domain>/__cyac/oidc/callback'';
+
+        issuer = lib.mkOption {
+          type = lib.types.str;
+          example = "https://sso.example.com/realms/main";
+          description = "Issuer URL (for Keycloak, the realm's URL).";
+        };
+
+        clientId = lib.mkOption {
+          type = lib.types.str;
+          default = "cyac";
+          description = "Client ID of the confidential client.";
+        };
+
+        clientSecretFile = lib.mkOption {
+          type = lib.types.str;
+          example = "/run/secrets/cyac-oidc-secret";
+          description = ''
+            File holding the client secret. A path as a string, read at
+            runtime through systemd's LoadCredential, so it stays out of
+            the nix store.
+          '';
+        };
+
+        group = lib.mkOption {
+          type = lib.types.str;
+          example = "cyac";
+          description = ''
+            Members of this group may use every exposed host. The ID token
+            must carry a `groups` claim; in Keycloak, add a "Group
+            Membership" mapper named groups to the client (a leading "/"
+            from "Full group path" is ignored).
+          '';
+        };
+      };
+
       openFirewall = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -185,6 +227,10 @@ in
       {
         assertion = (localCA.certFile == null) == (localCA.keyFile == null);
         message = "services.cyac: proxy.localCA.certFile and keyFile go together.";
+      }
+      {
+        assertion = !oidc.enable || !lib.hasPrefix builtins.storeDir oidc.clientSecretFile;
+        message = "services.cyac: proxy.oidc.clientSecretFile must not be in the nix store.";
       }
       {
         assertion = localCA.certFile == null || localCA.enable;
@@ -262,11 +308,23 @@ in
             "--ca-key"
             "%d/ca.key"
           ]
+          ++ lib.optionals oidc.enable [
+            "--oidc-issuer"
+            oidc.issuer
+            "--oidc-client-id"
+            oidc.clientId
+            "--oidc-client-secret-file"
+            "%d/oidc-client-secret"
+            "--oidc-group"
+            oidc.group
+          ]
         );
-        LoadCredential = lib.mkIf ownCA [
-          "ca.crt:${localCA.certFile}"
-          "ca.key:${localCA.keyFile}"
-        ];
+        LoadCredential =
+          lib.optionals ownCA [
+            "ca.crt:${localCA.certFile}"
+            "ca.key:${localCA.keyFile}"
+          ]
+          ++ lib.optional oidc.enable "oidc-client-secret:${oidc.clientSecretFile}";
         User = "cyac-proxy";
         Group = "cyac-proxy";
         StateDirectory = "cyac-proxy";

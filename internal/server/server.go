@@ -196,7 +196,8 @@ func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
 }
 
 // addRoute exposes the image's default ports and req's on top, replacing
-// any earlier route. Names it had before keep their tokens.
+// any earlier route. Names it had before keep their token, or lack of
+// one; new names get one. With req.NoToken, no name has one.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
@@ -230,9 +231,15 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	}
 	route := &proxy.Route{Ports: ports, Tokens: map[string]string{}}
 	for n := range ports {
-		if tok := routes[name].Tokens[n]; tok != "" {
-			route.Tokens[n] = tok
-		} else {
+		_, had := routes[name].Ports[n]
+		switch {
+		case req.NoToken:
+			// OIDC only.
+		case had:
+			if tok := routes[name].Tokens[n]; tok != "" {
+				route.Tokens[n] = tok
+			}
+		default:
 			route.Tokens[n] = rand.Text()
 		}
 	}
@@ -244,7 +251,8 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 }
 
 // regen gives the named ports of an exposed box new tokens (all of
-// them if none are named), which logs out everyone using the old ones.
+// them if none are named), which logs out everyone using the old ones;
+// a port without one gets one.
 func (s *Server) regen(w http.ResponseWriter, r *http.Request) {
 	var req api.Regen
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
