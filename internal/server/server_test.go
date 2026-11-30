@@ -9,8 +9,8 @@ import (
 	"github.com/containmentzone/cyacrt/internal/run"
 )
 
-// Exposing again keeps each port's token; regen replaces only the ports
-// it names; ports dropped from the route lose theirs.
+// Exposing again keeps each port's token, or lack of one; regen replaces
+// only the ports it names; ports dropped from the route lose theirs.
 func TestTokensPersist(t *testing.T) {
 	confDir := t.TempDir()
 	for name, content := range map[string]string{
@@ -59,5 +59,18 @@ func TestTokensPersist(t *testing.T) {
 	}
 	if got := tokens(map[string]int{"web": 80, "api": 3000}); got["api"] == first["api"] {
 		t.Error("a port that came back got its old token back")
+	}
+
+	// --no-token drops them all; exposing again keeps that, a new port
+	// gets one, and regen gives one back.
+	r, err = s.addRoute("a", api.Expose{Ports: map[string]int{"web": 80}, NoToken: true})
+	if err != nil || len(r.Tokens) != 0 {
+		t.Fatalf("no-token: %v, %v", r, err)
+	}
+	if got := tokens(map[string]int{"web": 80, "new": 1}); got["web"] != "" || got["new"] == "" {
+		t.Errorf("re-expose after no-token: %v", got)
+	}
+	if r, err := s.regenTokens("a", []string{"web"}); err != nil || r.Tokens["web"] == "" {
+		t.Errorf("regen after no-token: %v, %v", r, err)
 	}
 }

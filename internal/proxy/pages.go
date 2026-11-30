@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -38,6 +39,7 @@ type page struct {
 	Action   string // token: where the form posts
 	Next     string // token: where to go once in
 	Rejected bool   // token: a token was given, and it was wrong
+	SSO      string // token: where to sign in with OIDC instead, if on
 	Retry    bool   // unavailable: reload on a timer (only after a GET)
 }
 
@@ -73,18 +75,26 @@ func wantsPage(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// askToken answers a request without a valid token. Browsers get a form
-// that posts the token to loginPath and comes back to next; nothing gets
-// a basic-auth challenge, so browsers never open their own prompt.
-func askToken(w http.ResponseWriter, r *http.Request, next string, rejected bool) {
+// unauthorized answers a request to h without a valid token or session.
+// Browsers get a form that posts the token to loginPath and comes back to
+// next, with a link to sign in with OIDC if it is on, or go straight to
+// signing in if h has no token. Nothing gets a basic-auth challenge, so
+// browsers never open their own prompt.
+func (s *Server) unauthorized(w http.ResponseWriter, r *http.Request, h Exposed, next string, rejected bool) {
+	if wantsPage(r) && s.OIDC != nil && h.TokenHash == "" {
+		s.oidcStart(w, r, next)
+		return
+	}
 	w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
 	if !wantsPage(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	writePage(w, http.StatusUnauthorized, tokenPage, page{
-		Host: hostname(r.Host), Action: loginPath, Next: localPath(next), Rejected: rejected,
-	})
+	p := page{Host: hostname(r.Host), Action: loginPath, Next: localPath(next), Rejected: rejected}
+	if s.OIDC != nil {
+		p.SSO = oidcPrefix + "start?" + url.Values{"next": {p.Next}}.Encode()
+	}
+	writePage(w, http.StatusUnauthorized, tokenPage, p)
 }
 
 // boxUnavailable answers a request the box didn't.
@@ -98,10 +108,11 @@ func boxUnavailable(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// localPath returns p if it is a path on this host, and "/" otherwise, so
-// a login can't send the browser anywhere else.
+// localPath returns p if it is a path on this host, and not one of the
+// proxy's own, and "/" otherwise, so a login can't send the browser
+// anywhere else.
 func localPath(p string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, loginPath) {
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/__cyac/") {
 		return "/"
 	}
 	for _, c := range []byte(p) {

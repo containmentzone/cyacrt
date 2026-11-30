@@ -54,11 +54,12 @@ const usage = `usage: cyac <command> [args]
   stop <name>
   shell [--root] <name> [cmd...] (default: bash -l, as the image's login user)
   console <name>                attach to the console; Ctrl-] or Enter ~ . detaches
-  expose <name> [<pname>=<port>...]
+  expose [--no-token] <name> [<pname>=<port>...]
                                 serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
                                 on top of the image's cyac.nullvoid.space/expose.<pname>=<port>
                                 labels; prints each host's token, which
-                                stays the same until regen (or unexpose)
+                                stays the same until regen (or unexpose);
+                                --no-token: no tokens, only OIDC sign-in
   regen <name> [<pname>...]     new tokens for those ports (default: all);
                                 the old ones stop working
   unexpose <name>
@@ -78,9 +79,13 @@ const usage = `usage: cyac <command> [args]
                                 proxy's group use the broker socket
   proxy --domain <root domain> [--acme-email <e>]
         [--local-ca | --ca-cert <pem> --ca-key <pem>]
+        [--oidc-issuer <url> --oidc-client-id <id> --oidc-client-secret-file <f> --oidc-group <g>]
                                 serves :80 and :443 with Let's Encrypt, or with a
                                 local CA (offline hosts; http://<root>/ca.crt);
-                                runs unprivileged and reaches boxes through the daemon
+                                runs unprivileged and reaches boxes through the daemon;
+                                with --oidc-*, members of the group may sign in to
+                                every exposed host (redirect URI:
+                                https://<root>/__cyac/oidc/callback)
 
 Boxes, networks, gateways and services are files in /var/lib/cyac/conf
 (see cyac-generator); write them by hand for now, then systemctl daemon-reload.
@@ -241,6 +246,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		return c.Console(parse(fs, args, 1)[0])
 
 	case "expose":
+		noToken := fs.Bool("no-token", false, "no tokens: only OIDC sign-in gets in")
 		pos := positional(fs, args)
 		if len(pos) < 1 {
 			fmt.Fprint(os.Stderr, usage)
@@ -259,7 +265,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			ports[name] = port
 		}
 		var e api.Exposed
-		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports}, &e); err != nil {
+		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports, NoToken: *noToken}, &e); err != nil {
 			return err
 		}
 		printExposed(e)
@@ -372,7 +378,11 @@ func serveProxy(args []string) error {
 	caCert := fs.String("ca-cert", "", "local CA certificate (PEM); with --ca-key, use this CA instead of making one")
 	caKey := fs.String("ca-key", "", "local CA private key (PEM)")
 	broker := fs.String("broker", proxy.DefaultBroker, "the daemon's broker socket")
-	state := fs.String("state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates are kept")
+	state := fs.String("state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates and the OIDC signing key are kept")
+	issuer := fs.String("oidc-issuer", "", "OpenID Connect issuer URL; turns on sign-in")
+	clientID := fs.String("oidc-client-id", "", "OIDC client ID")
+	secretFile := fs.String("oidc-client-secret-file", "", "file holding the OIDC client secret")
+	group := fs.String("oidc-group", "", "group (in the ID token's groups claim) whose members may use every exposed host")
 	parse(fs, args, 0)
 	if err := checkDomain(domain); err != nil {
 		return err
@@ -380,6 +390,28 @@ func serveProxy(args []string) error {
 	setupLog()
 
 	px := &proxy.Server{Domain: *domain, Broker: *broker}
+	if *issuer != "" {
+		if *clientID == "" || *secretFile == "" || *group == "" {
+			return errors.New("--oidc-issuer needs --oidc-client-id, --oidc-client-secret-file and --oidc-group")
+		}
+		secret, err := os.ReadFile(*secretFile)
+		if err != nil {
+			return err
+		}
+		key, err := proxy.LoadOrCreateKey(filepath.Join(*state, "oidc.key"))
+		if err != nil {
+			return err
+		}
+		px.OIDC = &proxy.OIDC{
+			Issuer: *issuer, ClientID: *clientID, ClientSecret: strings.TrimSpace(string(secret)), Group: *group, Key: key,
+		}
+		slog.Info("OIDC sign-in", "issuer", *issuer, "group", *group, "redirect", "https://"+*domain+"/__cyac/oidc/callback")
+		if os.Getenv(proxy.InsecureIssuerEnv) == "1" {
+			slog.Warn("the OIDC issuer may be plain http: the client secret and tokens can cross the network in the clear", "env", proxy.InsecureIssuerEnv)
+		} else if !strings.HasPrefix(*issuer, "https://") {
+			return fmt.Errorf("--oidc-issuer must be https (or set %s=1)", proxy.InsecureIssuerEnv)
+		}
+	}
 	if err := px.Refresh(); err != nil {
 		slog.Warn("no routes from the daemon yet", "err", err)
 	}
@@ -557,6 +589,10 @@ func positional(fs *flag.FlagSet, args []string) []string {
 func printExposed(e api.Exposed) {
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		fmt.Printf("https://%s → :%d\n", h, e.Hosts[h].Port)
+		if e.Hosts[h].Token == "" {
+			fmt.Printf("  token:   none, OIDC sign-in only\n")
+			continue
+		}
 		fmt.Printf("  token:   %s\n", e.Hosts[h].Token)
 		fmt.Printf("  browser: https://%s/__cyac/login?token=%s\n", h, e.Hosts[h].Token)
 	}

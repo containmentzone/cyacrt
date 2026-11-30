@@ -241,7 +241,7 @@ again replaces the box's ports; each host keeps its own token until
 `cyac regen <box> [<name>...]` replaces it (or `unexpose` drops it), so
 `expose` is also how to see the tokens again. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
-Every request needs its host's token,
+Every request needs its host's token (or an OIDC session, below),
 as `Authorization: Bearer`, as a basic-auth password, or as a cookie set by
 visiting `/__cyac/login?token=…`. A browser without one gets a page that
 asks for the token (no basic-auth prompt) and posts it to
@@ -258,6 +258,31 @@ idle; a box gets 5s to accept a connection and a minute to start
 answering. Bodies have no deadline, so uploads, streams and websockets
 work. Routes and their tokens are kept in `$CYAC_DIR/routes`, readable by root only. The login
 cookie lasts 30 days.
+
+**OIDC.** With `cyac proxy --oidc-issuer <url> --oidc-client-id <id>
+--oidc-client-secret-file <file> --oidc-group <group>`, members of the
+group may also sign in to every exposed host with OpenID Connect (code
+flow with PKCE; tested against a fake issuer, meant for Keycloak, whose
+`groups` claim needs a Group Membership mapper). The token page gets a
+"single sign-on" button, and `cyac expose --no-token` exposes hosts that
+take sign-in only; a browser there goes straight to the issuer (`cyac
+regen` gives them tokens again). There is one client, whose only redirect
+URI is `https://<root domain>/__cyac/oidc/callback`: the box host sets a
+nonce cookie on itself and sends the browser to the root domain, which
+runs the flow and sends it back with a ticket for that host and that
+nonce, good for a minute and only in the browser holding that nonce
+cookie, which the first use deletes. The box host trades both for its own
+`__Host-cyac_session` cookie, checked like the token cookie (not from
+other hosts' pages) and stripped before the box. Sessions last 12 hours,
+are signed with a key in the proxy's state dir (`oidc.key`; to end them
+all, stop the proxy, delete it and start the proxy again) and aren't stored, so leaving the group takes effect at the
+next sign-in. The issuer, its token endpoint, auth endpoint and keys
+must be https; only `CYAC_OIDC_INSECURE_HTTP_ISSUER_SENDS_CLIENT_SECRET_IN_CLEARTEXT=1`
+in the proxy's environment allows plain http (there is no module option
+for it on purpose). The issuer is first asked for its configuration at the
+first sign-in, so tokens keep working while it is down. An Authorization
+header on a request signed in that way is the box's own and passes
+through.
 
 **Local CA.** A host without internet access can't reach Let's Encrypt;
 `cyac proxy --local-ca` issues the same on-demand certificates from a local
@@ -372,6 +397,7 @@ cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
 cyac expose web app=8000           # https://app.web.… and the image's defaults; prints their tokens
 cyac regen web app                  # a new token for app.web.…
+cyac expose --no-token web app=8000  # the same, OIDC sign-in only
 cyac unexpose web
 cyac stop web
 ```
