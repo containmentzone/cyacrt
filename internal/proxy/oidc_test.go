@@ -64,6 +64,7 @@ func fakeIdP(t *testing.T, groups ...string) *httptest.Server {
 // The box echoes the cookies it gets. The client is a browser opening
 // pages, which resolves *.test to the proxy.
 func oidcSetup(t *testing.T, idp *httptest.Server) (*http.Client, *http.Client) {
+	t.Setenv(InsecureIssuerEnv, "1") // the fake issuer is plain http
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "box "+r.Header.Get("Cookie")+" "+r.Header.Get("Authorization"))
 	}))
@@ -204,6 +205,19 @@ func TestOIDCTicket(t *testing.T) {
 func oidcSetupClient(c *http.Client) (*http.Client, error) {
 	jar, err := cookiejar.New(nil)
 	return &http.Client{Jar: jar, Transport: c.Transport, CheckRedirect: c.CheckRedirect}, err
+}
+
+// A plain http issuer is refused before anything is sent to it, unless
+// the environment says otherwise.
+func TestOIDCInsecureIssuer(t *testing.T) {
+	c, _ := oidcSetup(t, fakeIdP(t, "cyac"))
+	t.Setenv(InsecureIssuerEnv, "")
+	if resp, _ := do(t, c, "GET", "https://web.a.boxes.test/", nil); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("http issuer: %d", resp.StatusCode)
+	}
+	if err := checkHTTPS("https://sso.example.com/realms/x"); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestOIDCRefuses(t *testing.T) {

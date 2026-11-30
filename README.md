@@ -270,12 +270,16 @@ regen` gives them tokens again). There is one client, whose only redirect
 URI is `https://<root domain>/__cyac/oidc/callback`: the box host sets a
 nonce cookie on itself and sends the browser to the root domain, which
 runs the flow and sends it back with a ticket for that host and that
-nonce, good for a minute and once. The box host trades both for its own
+nonce, good for a minute and only in the browser holding that nonce
+cookie, which the first use deletes. The box host trades both for its own
 `__Host-cyac_session` cookie, checked like the token cookie (not from
 other hosts' pages) and stripped before the box. Sessions last 12 hours,
 are signed with a key in the proxy's state dir (`oidc.key`; to end them
 all, stop the proxy, delete it and start the proxy again) and aren't stored, so leaving the group takes effect at the
-next sign-in. The issuer is first asked for its configuration at the
+next sign-in. The issuer, its token endpoint, auth endpoint and keys
+must be https; only `CYAC_OIDC_INSECURE_HTTP_ISSUER_SENDS_CLIENT_SECRET_IN_CLEARTEXT=1`
+in the proxy's environment allows plain http (there is no module option
+for it on purpose). The issuer is first asked for its configuration at the
 first sign-in, so tokens keep working while it is down. An Authorization
 header on a request signed in that way is the box's own and passes
 through.

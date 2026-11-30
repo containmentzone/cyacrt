@@ -406,6 +406,11 @@ func serveProxy(args []string) error {
 			Issuer: *issuer, ClientID: *clientID, ClientSecret: strings.TrimSpace(string(secret)), Group: *group, Key: key,
 		}
 		slog.Info("OIDC sign-in", "issuer", *issuer, "group", *group, "redirect", "https://"+*domain+"/__cyac/oidc/callback")
+		if os.Getenv(proxy.InsecureIssuerEnv) == "1" {
+			slog.Warn("the OIDC issuer may be plain http: the client secret and tokens can cross the network in the clear", "env", proxy.InsecureIssuerEnv)
+		} else if !strings.HasPrefix(*issuer, "https://") {
+			return fmt.Errorf("--oidc-issuer must be https (or set %s=1)", proxy.InsecureIssuerEnv)
+		}
 	}
 	if err := px.Refresh(); err != nil {
 		slog.Warn("no routes from the daemon yet", "err", err)

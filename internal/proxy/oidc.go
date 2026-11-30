@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -57,7 +58,32 @@ const (
 
 // issuerClient talks to the issuer: discovery, its keys and the code
 // exchange. A hung issuer mustn't hold sign-ins forever.
-var issuerClient = &http.Client{Timeout: 30 * time.Second}
+var issuerClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if err := checkHTTPS(r.URL.String()); err != nil {
+			return err
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	},
+}
+
+// InsecureIssuerEnv, set to 1, lets the issuer be plain http. The client
+// secret, codes, ID tokens and the keys that sign them then cross the
+// network in the clear, so anyone on the path can sign in as anyone.
+const InsecureIssuerEnv = "CYAC_OIDC_INSECURE_HTTP_ISSUER_SENDS_CLIENT_SECRET_IN_CLEARTEXT"
+
+// checkHTTPS refuses a URL of the issuer's that isn't https, unless
+// InsecureIssuerEnv says otherwise.
+func checkHTTPS(u string) error {
+	if strings.HasPrefix(u, "https://") || os.Getenv(InsecureIssuerEnv) == "1" {
+		return nil
+	}
+	return fmt.Errorf("oidc: %q is not https (see %s)", u, InsecureIssuerEnv)
+}
 
 // OIDC is the proxy's one OpenID Connect client. Anyone in Group may use
 // every exposed host.
@@ -98,10 +124,26 @@ func (o *OIDC) discover(ctx context.Context) error {
 	if o.verifier != nil {
 		return nil
 	}
+	if err := checkHTTPS(o.Issuer); err != nil {
+		return err
+	}
 	// The provider keeps the client for fetching keys later.
 	p, err := oidc.NewProvider(oidc.ClientContext(ctx, issuerClient), o.Issuer)
 	if err != nil {
 		return err
+	}
+	// The secret goes to the token endpoint, and the keys decide who is
+	// who; the browser goes to the auth endpoint.
+	var meta struct {
+		JWKS string `json:"jwks_uri"`
+	}
+	if err := p.Claims(&meta); err != nil {
+		return err
+	}
+	for _, u := range []string{p.Endpoint().TokenURL, p.Endpoint().AuthURL, meta.JWKS} {
+		if err := checkHTTPS(u); err != nil {
+			return err
+		}
 	}
 	o.endpoint, o.verifier = p.Endpoint(), p.Verifier(&oidc.Config{ClientID: o.ClientID})
 	return nil
