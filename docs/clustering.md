@@ -55,7 +55,7 @@ Each row: what blocks, where it lives, the slow-move step.
 | H6 | Image/disk metadata next to the zvols (`images/<id>.json`, `disks/<name>.json`). | `box.Images`, `run/workload.go` | Move what matters onto ZFS user properties (already proposed for seed truth); survives a volume moving with its dataset. **S** |
 | H7 | DNS zones written to `/run/cyac-dns/<gw>.json` by every local start. | `dns.Dir`, `Runner.DNS` | Zone source behind an interface; on kube, built from the informer. **K** |
 | H8 | ACME / local CA state in `/var/lib/cyac-proxy`. | `cmd/cyac` proxy, `localca` | Single replica is fine; for >1, autocert.Cache backed by a Secret or cert-manager. **K** |
-| H9 | Lifecycle is systemd; boxes die with the daemon. | `units`, `cybox@` | Fine per node. On kube the kubelet owns lifecycle; nothing to port. |
+| H9 | Lifecycle is systemd; every unit is `PartOf=cyac.target` and stops with it, not with the daemon. | `units`, `cybox@` | Fine per node. On kube the kubelet owns lifecycle; nothing to port. |
 
 ### Networking across nodes
 
@@ -85,7 +85,7 @@ Each row: what blocks, where it lives, the slow-move step.
 | S1 | Root + data zvols are local to one pool; a box can't move. | `box.Store` | ZFS-LocalPV pins the PVC to its node, which is the same constraint. Moving = `zfs send/recv` by hand; replicated storage is out of scope. **K** |
 | S2 | Image store is per host: each node unpacks and seeds itself. | `box.Images` | Per-node is acceptable. Seeding becomes a PVC clone from a per-node image snapshot (VolumeSnapshot) or an init step. Align dataset layout with ZFS-LocalPV before kube, so existing zvols can be imported. **S** |
 | S3 | Resize happens on start, grow-only. | `run/workload.go` | CSI expansion; same grow-only rule. **K** |
-| S4 | Reseed (image change) is a cyac operation that keeps the data disk. | `box/reseed.go` | Root PVC is replaced, data PVC stays: the split already matches. **K** |
+| S4 | Reseed (image change) is a cyac operation that keeps the data disk. | `box/reseed.go` | Root PVC is replaced, data PVC stays: the split already matches. The swap must carry `ssh_host_*` from the old root to the new one, as reseed does. **K** |
 
 ### Proxy routing
 
