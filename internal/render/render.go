@@ -12,6 +12,7 @@ package render
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/containmentzone/cyacrt/internal/conf"
@@ -96,8 +97,9 @@ const private = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129
 // Gateway is the plan for cygateway@<g>: its netns, its uplink, and the
 // firewall that lets legs out through the uplink and nowhere else. If it
 // comes back while networks and services on it kept running, it puts
-// their legs back: they died with its old netns.
-func Gateway(c *conf.Config, g *conf.Gateway) Plan {
+// their legs back: they died with its old netns. t is a wireguard
+// gateway's tunnel, read from its Config= at start; nil for direct.
+func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 	var p Plan
 	ns := GatewayNetns(g.Name)
 	p.up("ip", "netns", "add", ns)
@@ -136,16 +138,24 @@ func Gateway(c *conf.Config, g *conf.Gateway) Plan {
 `, hostIf, gw.Addr(), hostForward(g, hostIf)))
 		p.down("ip", "link", "del", hostIf)
 	case "wireguard":
-		// Created in the host netns so its UDP socket stays there and
-		// encrypted packets use the host's routes, then moved into the
-		// gateway: the only way out of the netns is the tunnel.
+		// Created and configured in the host netns, so its UDP socket
+		// stays there, encrypted packets use the host's routes and an
+		// Endpoint= hostname resolves with the host's DNS. Then moved into
+		// the gateway: the only way out of the netns is the tunnel. The
+		// config goes to wg on stdin, so the private key is never written
+		// anywhere but the interface.
 		uplink = "wg0"
 		tmp := fmt.Sprintf("cywg%d", g.Index)
 		p.up("ip", "link", "add", tmp, "type", "wireguard")
+		p.Up = append(p.Up, Step{Args: []string{"wg", "setconf", tmp, "/dev/stdin"}, Stdin: t.SetConf})
+		if t.MTU != 0 {
+			p.up("ip", "link", "set", tmp, "mtu", strconv.Itoa(t.MTU))
+		}
 		p.up("ip", "link", "set", tmp, "netns", ns)
 		p.up("ip", "-n", ns, "link", "set", tmp, "name", uplink)
-		p.up(in(ns, "wg", "setconf", uplink, g.Config)...)
-		p.up("ip", "-n", ns, "addr", "add", g.Address.String(), "dev", uplink)
+		for _, a := range t.Address {
+			p.up("ip", "-n", ns, "addr", "add", a.String(), "dev", uplink)
+		}
 		p.up("ip", "-n", ns, "link", "set", uplink, "up")
 		p.up("ip", "-n", ns, "route", "add", "default", "dev", uplink)
 		p.down("ip", "link", "del", tmp) // only if a failed Up left it in the host netns

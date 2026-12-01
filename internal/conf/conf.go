@@ -81,12 +81,11 @@ func (n *Network) Addr(last byte) netip.Addr {
 // Gateway is a netns with one uplink. Networks and services plug their
 // own legs into it.
 type Gateway struct {
-	Name    string
-	Index   int          // 0 to MaxLinkIndex, leased; picks the uplink /31
-	Kind    string       // "direct" or "wireguard"
-	Config  string       // wireguard: path to a file wg setconf reads
-	Address netip.Prefix // wireguard: the tunnel's address, e.g. 10.64.0.2/32
-	DNS     string       // upstream resolver for its networks; may be empty
+	Name   string
+	Index  int    // 0 to MaxLinkIndex, leased; picks the uplink /31
+	Kind   string // "direct" or "wireguard"
+	Config string // wireguard: path to its wg-quick file, read at start
+	DNS    string // upstream resolver for its networks; may be empty
 	// Out is a direct gateway's Uplink=: the host interface its traffic
 	// may leave by. Empty means any interface the host routes to.
 	Out string
@@ -299,12 +298,11 @@ func (c *Config) parseNetwork(name string, f *fields) error {
 
 func (c *Config) parseGateway(name string, f *fields) error {
 	g := &Gateway{Name: name}
-	var addr string
 	var err error
 	for _, kv := range []struct {
 		key string
 		dst *string
-	}{{"Kind", &g.Kind}, {"Config", &g.Config}, {"DNS", &g.DNS}, {"Address", &addr}, {"Uplink", &g.Out}} {
+	}{{"Kind", &g.Kind}, {"Config", &g.Config}, {"DNS", &g.DNS}, {"Uplink", &g.Out}} {
 		if *kv.dst, err = f.one(kv.key); err != nil {
 			return err
 		}
@@ -314,8 +312,8 @@ func (c *Config) parseGateway(name string, f *fields) error {
 	}
 	switch g.Kind {
 	case "direct":
-		if g.Config != "" || addr != "" {
-			return fmt.Errorf("[Gateway] Config= and Address= only apply to Kind=wireguard")
+		if g.Config != "" {
+			return fmt.Errorf("[Gateway] Config= only applies to Kind=wireguard")
 		}
 		if g.Out != "" && !ifname.MatchString(g.Out) {
 			return bad("Uplink", g.Out, "want a host interface name")
@@ -325,10 +323,7 @@ func (c *Config) parseGateway(name string, f *fields) error {
 			return fmt.Errorf("[Gateway] Uplink= only applies to Kind=direct; a wireguard gateway leaves by its tunnel")
 		}
 		if !filepath.IsAbs(g.Config) {
-			return bad("Config", g.Config, "Kind=wireguard needs an absolute path")
-		}
-		if g.Address, err = netip.ParsePrefix(addr); err != nil || !g.Address.Addr().Is4() {
-			return bad("Address", addr, "Kind=wireguard needs the tunnel's IPv4 address with a prefix length")
+			return bad("Config", g.Config, "Kind=wireguard needs the absolute path of a wg-quick file")
 		}
 	default:
 		return bad("Kind", g.Kind, "want direct or wireguard")

@@ -98,7 +98,13 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 	switch kind {
 	case conf.KindGateway:
 		if g := c.Gateways[name]; g != nil {
-			return r.up(kind, name, render.Gateway(c, g))
+			var t *render.Tunnel
+			if g.Kind == "wireguard" {
+				if t, err = tunnel(g); err != nil {
+					return err
+				}
+			}
+			return r.up(kind, name, render.Gateway(c, g, t))
 		}
 	case conf.KindNetwork:
 		if n := c.Networks[name]; n != nil {
@@ -116,6 +122,32 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 		return fmt.Errorf("unknown kind %q", kind)
 	}
 	return missing
+}
+
+// tunnel reads wireguard gateway g's wg-quick file from where its unit's
+// LoadCredential= put it. Its DNS= is for wg-quick's resolvconf, which
+// cyac doesn't use: the gateway's resolver forwards to the .cygateway's
+// DNS=, which cyac dns can read, and the root-only file it can't. So a
+// file with DNS= needs DNS= in the .cygateway too, rather than queries
+// quietly going somewhere the file didn't say.
+func tunnel(g *conf.Gateway) (*render.Tunnel, error) {
+	dir := os.Getenv("CREDENTIALS_DIRECTORY")
+	if dir == "" {
+		return nil, errors.New("no $CREDENTIALS_DIRECTORY: the wg-quick file comes from the unit's LoadCredential=")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, render.TunnelCredential))
+	if err != nil {
+		return nil, err
+	}
+	t, err := render.ParseWGQuick(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", g.Config, err)
+	}
+	if len(t.DNS) > 0 && g.DNS == "" {
+		return nil, fmt.Errorf("%s says DNS = %s: set DNS= in %s.%s to use it (or another resolver)",
+			g.Config, strings.Join(t.DNS, ", "), g.Name, conf.KindGateway)
+	}
+	return t, nil
 }
 
 // up clears an earlier run of kind/name, records p's Down, and runs its Up.

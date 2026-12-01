@@ -1,5 +1,4 @@
 [Gateway]
 Kind=wireguard
-Config=/run/keys/wg0.conf
-Address=10.64.0.2/32
+Config=/run/keys/vpn.conf
 DNS=10.64.0.1

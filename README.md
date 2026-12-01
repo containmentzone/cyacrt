@@ -70,7 +70,7 @@ The full set of keys:
 | cybox | `[Box]` | `Network=`, `Autostart=`, `Volume=/path` (repeatable; kept on the data disk, on top of the image's `VOLUME`s), `DataSize=` (default 10G, shared by all volumes) |
 | cyservice | `[Service]` | `Gateway=`, `Port=` (required), `Secret=NAME:/abs/path` (repeatable) |
 | cynetwork | `[Network]` | `Attach=gateway:<name>`, `Attach=service:<name>` (up to 7) |
-| cygateway | `[Gateway]` | `Kind=direct` or `wireguard`, `DNS=`, and `Uplink=<host interface>` (direct) or `Config=<wg setconf file>` and `Address=<tunnel address/len>` (wireguard) |
+| cygateway | `[Gateway]` | `Kind=direct` or `wireguard`, `DNS=`, and `Uplink=<host interface>` (direct) or `Config=<wg-quick file>` (wireguard) |
 
 Nobody writes addresses into the files. Boxes and services find each
 other by name in DNS, so every start hands each object in the conf a
@@ -200,9 +200,18 @@ and nowhere else, and never to private, CGNAT, link-local (cloud metadata)
 or other special-use ranges, nor to cyac's own `10.42.0.0/16`. A direct
 gateway has a /31 to the host in `10.42.254.0/24`, which the host
 masquerades out of its default route (or only `Uplink=`). A WireGuard
-gateway's interface is created in the host netns, so its encrypted
-packets use the host's routes, then moved into the gateway, where the
-tunnel is the only route. A network without a gateway is sealed: its boxes
+gateway reads a wg-quick file, the kind a VPN provider hands out, from
+its `Config=`. The file stays root's and outside the Nix store: the unit
+loads it with `LoadCredential=` on every start, and the private key goes
+to `wg setconf` on stdin, never to disk. The interface is created and
+configured in the host netns, so its encrypted packets use the host's
+routes and an `Endpoint=` hostname resolves with the host's DNS, then
+moved into the gateway, where the tunnel is the only route. The file's
+IPv4 `Address=`es go on the tunnel (networks are IPv4-only, so IPv6 ones
+are skipped) and its `MTU=` on the interface. `DNS=` in the file is
+wg-quick's, for resolvconf: if it has one, the `.cygateway` needs a
+`DNS=` too, which cyac dns forwards to. Hooks (`PreUp=` and the like),
+`Table=` and `SaveConfig=` are refused. A network without a gateway is sealed: its boxes
 reach each other and its services, and nothing else.
 
 A service gets a netns with a leg on every network that attaches it, on
