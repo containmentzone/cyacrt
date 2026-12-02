@@ -152,6 +152,7 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // A stale report doesn't overwrite a newer one, and an error stays until
 // the next start.
