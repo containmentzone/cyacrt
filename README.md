@@ -292,8 +292,7 @@ asks. A workload is `stopped`, `starting`, `running` or `stopping`, and
 while starting or stopping it says with what: `seeding`, `reseeding`,
 `resizing`, `filling volumes`, `booting`, `shutting down`, `cleaning up`.
 One that failed keeps the error until it next starts (or the daemon
-restarts). Only root's
-processes may report states.
+restarts). Only root's processes may report states.
 
 **cyac-init.** Every VM boots into a small initramfs written at each
 start, holding a static Go binary, `cyac-init`, and the box's config. As
