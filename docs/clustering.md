@@ -5,7 +5,7 @@ assumes one host and one trusted operator, and for each, a step that is
 useful on a single node *and* moves toward Kubernetes (scheduling,
 RuntimeClass, CSI, CNI). Nothing here is built.
 
-Last reviewed against `main` 3f2e963 (2026-11-30). When a PR removes or
+Last reviewed against `main` 3f2e963 (2026-11-30); constraints updated 2026-12-02. When a PR removes or
 changes a blocker, edit its row in the same PR.
 
 ## Target shape (assumed, not decided)
@@ -13,7 +13,7 @@ changes a blocker, edit its row in the same PR.
 | cyac today | Kubernetes counterpart |
 |---|---|
 | `cybox` | 1-replica StatefulSet (scale 0/1 = stop/start), block PVC as root |
-| `cyservice` | Deployment / Pod with `runtimeClassName: gvisor` |
+| `cyservice` | sidecar container in every box pod that uses it (see Constraints) |
 | `cynetwork` / `cygateway` | Kube-OVN Subnet / VPC + vpc-nat-gateway |
 | leases | Kube-OVN IPAM, fixed-IP annotations |
 | `cydns@<gw>` | per-VPC resolver (CoreDNS or cydns as a Deployment) |
@@ -25,6 +25,14 @@ changes a blocker, edit its row in the same PR.
 Path chosen 2026-10-11: single-node k3s first, an existing cluster later.
 KubeVirt and Cilium-as-substrate were rejected (see the networking
 assessment of 2026-11-27).
+
+## Constraints (set by aura)
+
+- **Services may run as sidecars of every box** (2026-12-02). They are
+  small and stateless, so each box pod gets its own copy instead of one
+  shared, multi-homed service. State they keep (caches) need not be
+  consistent across a network. This removes cross-node service
+  placement and service multi-homing from the problem.
 
 ## Inventory
 
@@ -49,7 +57,7 @@ Each row: what blocks, where it lives, the slow-move step.
 |---|---|---|---|
 | H1 | The conf dir is the only source of truth. | `conf.Dir` | Keep `internal/conf` pure and make its types the CRD spec shape (no host paths in specs). Generator ≈ controller reconcile. **S** |
 | H2 | Leases are files under one flock; pools are per host. | `internal/lease` | Put lease behind a small interface (Assign/Read); Kube-OVN IPAM replaces it. **S** |
-| H3 | Address plan caps the *whole system*: 254 networks, 128 gateways, 128 service links, all in 10.42.0.0/16. | `conf` (MaxNetworkIndex, MaxLinkIndex) | Accept on one node. On kube, Subnets are free-form; don't add code that assumes the /24-per-Index math outside `conf`/`render`. **K** |
+| H3 | Address plan caps the *whole system*: 254 networks, 128 gateways, 128 service links, all in 10.42.0.0/16 (service links go away with sidecars). | `conf` (MaxNetworkIndex, MaxLinkIndex) | Accept on one node. On kube, Subnets are free-form; don't add code that assumes the /24-per-Index math outside `conf`/`render`. **K** |
 | H4 | 10.42.0.0/16 is also k3s' default cluster CIDR. | — | On the k3s node, move k3s (`--cluster-cidr`), not cyac. **K** |
 | H5 | Routes and per-host tokens are daemon files. | `<state>/routes/<box>.json` | Route = annotation on the box object, tokens = Secret. Keep the JSON shape. **K** |
 | H6 | Image/disk metadata next to the zvols (`images/<id>.json`, `disks/<name>.json`). | `box.Images`, `run/workload.go` | Move what matters onto ZFS user properties (already proposed for seed truth); survives a volume moving with its dataset. **S** |
@@ -64,8 +72,9 @@ Each row: what blocks, where it lives, the slow-move step.
 | N1 | A network is a Linux bridge on one host. | `render.Network` | Kube-OVN logical switch. Nothing to do on one node. **K** |
 | N2 | A gateway is a netns on one host: the single egress for its networks. | `render.Gateway` | vpc-nat-gateway (pinned pod). WireGuard gateways become a pod with the wg config as Secret. **K** |
 | N3 | Port security is nft MAC+IP pinning per bridge port. | `render` (`pinTable`) | OVN port security. Keep the rule "pinned at attach, not trusted from guest". **K** |
-| N4 | Services are multi-homed by veth legs into each network + a /31 to the gateway. | `render.Service` | Multus with kube-ovn attachments. Keep the topology rule: only egress is net → gw and net → svc → gw. **K** |
+| N4 | Services are multi-homed by veth legs into each network + a /31 to the gateway. | `render.Service` | Gone on kube: a service is a sidecar in each box's pod, no Multus. **Open:** a sidecar shares the pod netns, so "net → svc → gw" as a separate egress path needs another seam. With R1's shim it falls out: the VM sees only its tap into the pod netns, where sidecars and the pod's uplink live. For container boxes it needs nft by cgroup/uid inside the pod. **K** |
 | N5 | Proxy reaches a box via the daemon dialing from *inside* it (setns / vsock). | `proxy/broker.go`, `driver.Runtime.Dial` | Broker becomes per-node; proxy picks the node from placement. On kube with OVN, the proxy needs a leg into tenant VPCs, or keeps a per-node broker (DaemonSet). **Decision owed.** **K** |
+| N7 | A service's name resolves to its address on the network today. | `dns`, `render.Service` | As a sidecar it is the box's own pod: answer service names with the pod address (or 127.0.0.1) per box. **K** |
 | N6 | DNS is flat `<name>.cyac.internal`. | `render.Domain` | With T1: `<name>.<tenant>.cyac.internal`, or per-VPC resolvers keep names flat inside a tenant. **S** |
 
 ### Scheduling and runtime
@@ -103,8 +112,8 @@ other work.
 1. T7 threat model, then T1 (tenant in conf), then T2 (peer-uid auth), T3, N6, P1 together.
 2. H2 lease interface, P2 table interface, H7 zone interface: the seams kube implementations plug into.
 3. H6 seed truth on ZFS properties; S2 dataset layout check against ZFS-LocalPV.
-4. Single-node k3s: R3 (runsc/runc services as plain pods) first, then the R1 prototype.
-5. Kube-OVN for N1–N4 once R1 says VMs are viable.
+4. Single-node k3s: R3 (runsc boxes and their service sidecars as plain pods) first, then the R1 prototype.
+5. Kube-OVN for N1–N3 once R1 says VMs are viable.
 
 ## Decisions owed
 
