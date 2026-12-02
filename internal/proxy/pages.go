@@ -34,9 +34,9 @@ type page struct {
 	Font     template.URL
 	Code     int // the status code and its text, which the decoration shows
 	Status   string
-	Host     string
+	Host     string // the host the page is about
 	Action   string // token: where the form posts
-	Next     string // token: where to go once in
+	Next     string // token: where to go once in, on Host
 	Rejected bool   // token: a token was given, and it was wrong
 	Retry    bool   // unavailable: reload on a timer (only after a GET)
 }
@@ -73,17 +73,18 @@ func wantsPage(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// askToken answers a request without a valid token. Browsers get a form
-// that posts the token to loginPath and comes back to next; nothing gets
-// a basic-auth challenge, so browsers never open their own prompt.
-func askToken(w http.ResponseWriter, r *http.Request, next string, rejected bool) {
+// askToken is the root's login page, for host to (or none): a form that
+// posts the token to the root's loginPath, which goes on to next on to.
+// Nothing gets a basic-auth challenge, so browsers never open their own
+// prompt.
+func askToken(w http.ResponseWriter, r *http.Request, to, next string, rejected bool) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
 	if !wantsPage(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	writePage(w, http.StatusUnauthorized, tokenPage, page{
-		Host: hostname(r.Host), Action: loginPath, Next: localPath(next), Rejected: rejected,
+		Host: to, Action: loginPath, Next: localPath(next), Rejected: rejected,
 	})
 }
 

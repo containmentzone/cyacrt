@@ -21,6 +21,7 @@
 {{define "body"}}
     <h1>Establish neural link</h1>
     <form method="post" action="{{.Action}}">
+      <input type="hidden" name="to" value="{{.Host}}">
       <input type="hidden" name="next" value="{{.Next}}">
       <input type="text" name="username" value="{{.Host}}" autocomplete="username" hidden>
       <label class="label" for="token">Access token</label>

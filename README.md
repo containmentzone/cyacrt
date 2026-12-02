@@ -223,7 +223,7 @@ names.
 
 **Proxy.** `cyac proxy` is an `httputil.ReverseProxy` on :80 and :443. It
 runs as its own unprivileged user and is on no box's network: it learns
-the exposed hosts and their token hashes from the daemon, over a second
+the exposed hosts and the hashes of live tokens from the daemon, over a second
 unix socket (`/run/cyac/proxy.sock`, for the proxy's group only), and asks
 the daemon there for a connection to a host. The daemon opens it from
 inside the box, through cyac-init's agent on vsock in a VM or from the
@@ -237,17 +237,38 @@ nothing. On top of those it exposes the image's default ports, from labels
 same name. The root domain is the required `--domain` of both the daemon
 and the proxy, and one
 wildcard record, `*.<root domain>`, covers every host. Running `expose`
-again replaces the box's ports; each host keeps its own token until
-`cyac regen <box> [<name>...]` replaces it (or `unexpose` drops it), so
-`expose` is also how to see the tokens again. The root domain itself answers
+again replaces the box's ports. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
-Every request needs its host's token,
-as `Authorization: Bearer`, as a basic-auth password, or as a cookie set by
-visiting `/__cyac/login?token=…`. A browser without one gets a page that
-asks for the token (no basic-auth prompt) and posts it to
-`/__cyac/login` on the same host, which sets the cookie and goes back to
-the page it came from; a box that doesn't answer gets a "box
-unavailable" page that retries every 10 seconds. Scripts get plain text
+
+**Tokens.** Every request needs a token that covers its host, as
+`Authorization: Bearer`, as a basic-auth password, or as a cookie. A token
+covers one named port (`<name>.<box>`), every port of a box, or every box
+of a tenant. There is one tenant, `default`, for now; it is where users
+will be kept apart later. `cyac token create <box> [<name>]` or `cyac
+token create --tenant` makes one, which expires in 90 days unless
+`--expires` says otherwise (`12h`, `30d`, `never`); `--note` says what
+it's for. `cyac token ls [<box> [<name>]]` lists the tokens that open
+those hosts, each with its secret, a login link and the hosts it opens
+now; `cyac token expire <id> [<in>]` stops one working (it stays listed),
+and `cyac token rm <id>` removes it. The daemon keeps them in sqlite at
+`$CYAC_DIR/tokens.db` (root's, 0600), in plain (a `format` column leaves
+room to hash them later); the proxy only ever gets their SHA-256. Tokens
+that routes kept before are imported on the daemon's first start as port
+tokens that never expire.
+
+Browsers log in on the root domain, never on a box's host:
+`https://<root>/__cyac/login?token=…` (the link `cyac token` prints), or
+the page a browser without a token is sent to, which asks for one (no
+basic-auth prompt). The root keeps the tokens it was given in its own
+cookie, and sends the browser on to the host it came from with a
+one-time ticket, which that host trades for a cookie of its own. So one
+box or tenant token signs a browser into every host it covers, one
+redirect per host, while every cookie stays on its own host
+(`__Host-`): no box can read, set or shadow another's, and nothing under
+the root that isn't cyac ever gets one. A host's cookie lasts 30 days, or
+until its token expires if that is sooner; a token that is removed or
+expired stops working within seconds, cookie or not. A box that doesn't
+answer gets a "box unavailable" page that retries every 10 seconds. Scripts get plain text
 for both. The pages load and run nothing (one inlined font, Inter Bold,
 with its licence next to it in `internal/proxy/pages`). The proxy strips its own credentials and
 any inbound `X-Cyac-*` headers before forwarding. Let's Encrypt
@@ -256,8 +277,7 @@ exposed host or the root domain and never for anything else; :80 only
 answers ACME challenges and redirects to HTTPS. Clients get 10s to send headers and 2 minutes
 idle; a box gets 5s to accept a connection and a minute to start
 answering. Bodies have no deadline, so uploads, streams and websockets
-work. Routes and their tokens are kept in `$CYAC_DIR/routes`, readable by root only. The login
-cookie lasts 30 days.
+work. Routes are kept in `$CYAC_DIR/routes`, readable by root only.
 
 **Local CA.** A host without internet access can't reach Let's Encrypt;
 `cyac proxy --local-ca` issues the same on-demand certificates from a local
@@ -370,8 +390,10 @@ cyac start web                      # seeds the disk on its first start
 cyac ls
 cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
-cyac expose web app=8000           # https://app.web.… and the image's defaults; prints their tokens
-cyac regen web app                  # a new token for app.web.…
+cyac expose web app=8000           # https://app.web.… and the image's defaults
+cyac token create web --note laptop  # a token for every port of web; prints its login link
+cyac token ls web                   # the tokens that open web, with their links
+cyac token rm 3
 cyac unexpose web
 cyac stop web
 ```

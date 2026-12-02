@@ -41,6 +41,7 @@ import (
 	"github.com/containmentzone/cyacrt/internal/runtime/cloudhypervisor"
 	"github.com/containmentzone/cyacrt/internal/runtime/runc"
 	"github.com/containmentzone/cyacrt/internal/server"
+	"github.com/containmentzone/cyacrt/internal/token"
 )
 
 // version is the release, set at build time from VERSION (the Nix package
@@ -57,11 +58,17 @@ const usage = `usage: cyac <command> [args]
   expose <name> [<pname>=<port>...]
                                 serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
                                 on top of the image's cyac.nullvoid.space/expose.<pname>=<port>
-                                labels; prints each host's token, which
-                                stays the same until regen (or unexpose)
-  regen <name> [<pname>...]     new tokens for those ports (default: all);
-                                the old ones stop working
+                                labels; a host takes any token that covers it
   unexpose <name>
+  token ls [<box> [<pname>]]    tokens that open a box's hosts, or one of them
+                                (default: all), with their login links
+  token create [--expires <in>] [--note <text>] (--tenant | <box> [<pname>])
+                                a token for every box of the tenant, a box, or
+                                one named port of it; it expires in 90d unless
+                                --expires says otherwise (<n>d, <n>h, never)
+  token expire <id> [<in>]      stop a token working now, or in <in>; it stays
+                                listed until removed
+  token rm <id>
   reseed [--force] <name>       seed the box's disk again from its Image= if that
                                 now resolves to another image (a tag that moved),
                                 or always with --force; restarts it if it runs
@@ -265,18 +272,12 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		printExposed(e)
 		return nil
 
-	case "regen":
-		pos := positional(fs, args)
-		if len(pos) < 1 {
+	case "token":
+		if len(args) == 0 {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
 		}
-		var e api.Exposed
-		if err := c.Do("POST", "/v1/boxes/"+pos[0]+"/route/regen", api.Regen{Names: pos[1:]}, &e); err != nil {
-			return err
-		}
-		printExposed(e)
-		return nil
+		return tokenCmd(c, args[0], args[1:])
 
 	case "unexpose":
 		return c.Do("DELETE", "/v1/boxes/"+parse(fs, args, 1)[0]+"/route", nil, nil)
@@ -318,7 +319,14 @@ func daemon(socket string, args []string) error {
 	}
 	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", conf.Dir, "socket", socket)
 	routes := filepath.Join(dir, "routes")
-	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Domain: *domain}
+	tokens, err := token.Open(filepath.Join(dir, "tokens.db"))
+	if err != nil {
+		return err
+	}
+	if err := server.ImportTokens(routes, tokens); err != nil {
+		return fmt.Errorf("importing route tokens: %w", err)
+	}
+	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: *domain}
 	if err := table.Reload(); err != nil {
 		return err
 	}
@@ -337,7 +345,7 @@ func daemon(socket string, args []string) error {
 		return err
 	}
 	srv := &server.Server{
-		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Run: rn,
+		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
 	}
 	slog.Info("API listening", "socket", socket)
 	go func() { log.Fatal(http.Serve(ln, srv.Handler())) }()
@@ -555,9 +563,16 @@ func positional(fs *flag.FlagSet, args []string) []string {
 }
 
 func printExposed(e api.Exposed) {
+	bare := false
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
-		fmt.Printf("https://%s → :%d\n", h, e.Hosts[h].Port)
-		fmt.Printf("  token:   %s\n", e.Hosts[h].Token)
-		fmt.Printf("  browser: https://%s/__cyac/login?token=%s\n", h, e.Hosts[h].Token)
+		fmt.Printf("https://%s → :%d", h, e.Hosts[h].Port)
+		if e.Hosts[h].Tokens == 0 {
+			fmt.Print("  (no token opens it yet)")
+			bare = true
+		}
+		fmt.Println()
+	}
+	if bare {
+		fmt.Println("make one with: cyac token create <box> [<pname>]")
 	}
 }

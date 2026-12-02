@@ -1,12 +1,11 @@
 // Package server is the cyac daemon's API. Boxes are what the conf
 // defines and their units run; the server only looks at them, reaches
 // into them (exec, console), asks systemd to start or stop them, and
-// keeps the proxy's routes. See package api for the endpoints.
+// keeps the proxy's routes and tokens. See package api for the endpoints.
 package server
 
 import (
 	"bufio"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -31,6 +29,7 @@ import (
 	"github.com/containmentzone/cyacrt/internal/proxy"
 	"github.com/containmentzone/cyacrt/internal/run"
 	"github.com/containmentzone/cyacrt/internal/sh"
+	"github.com/containmentzone/cyacrt/internal/token"
 	"github.com/containmentzone/cyacrt/internal/units"
 )
 
@@ -44,6 +43,9 @@ type Server struct {
 	Domain string
 	// RoutesChanged is called after every route change (the route table's Reload).
 	RoutesChanged func() error
+	// Tokens is what opens exposed hosts (see token.Store); the proxy
+	// picks up changes by itself.
+	Tokens *token.Store
 
 	mu sync.Mutex // serializes route changes
 }
@@ -55,10 +57,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/stop", s.unit("stop"))
 	mux.HandleFunc("PUT /v1/boxes/{name}/route", s.expose)
 	mux.HandleFunc("DELETE /v1/boxes/{name}/route", s.unexpose)
-	mux.HandleFunc("POST /v1/boxes/{name}/route/regen", s.regen)
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("GET /v1/tokens", s.listTokens)
+	mux.HandleFunc("POST /v1/tokens", s.createToken)
+	mux.HandleFunc("POST /v1/tokens/{id}/expire", s.expireToken)
+	mux.HandleFunc("DELETE /v1/tokens/{id}", s.deleteToken)
 	return logRequests(mux)
 }
 
@@ -196,7 +201,7 @@ func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
 }
 
 // addRoute exposes the image's default ports and req's on top, replacing
-// any earlier route. Names it had before keep their tokens.
+// any earlier route.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
@@ -224,18 +229,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
-	if err != nil {
-		return nil, err
-	}
-	route := &proxy.Route{Ports: ports, Tokens: map[string]string{}}
-	for n := range ports {
-		if tok := routes[name].Tokens[n]; tok != "" {
-			route.Tokens[n] = tok
-		} else {
-			route.Tokens[n] = rand.Text()
-		}
-	}
+	route := &proxy.Route{Ports: ports}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
 	}
@@ -243,57 +237,22 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	return route, s.RoutesChanged()
 }
 
-// regen gives the named ports of an exposed box new tokens (all of
-// them if none are named), which logs out everyone using the old ones.
-func (s *Server) regen(w http.ResponseWriter, r *http.Request) {
-	var req api.Regen
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	name := r.PathValue("name")
-	route, err := s.regenTokens(name, req.Names)
-	reply(w, s.exposed(name, route), err)
-}
-
-func (s *Server) regenTokens(name string, names []string) (*proxy.Route, error) {
-	routes, err := proxy.LoadRoutes(s.Routes)
-	if err != nil {
-		return nil, err
-	}
-	route, ok := routes[name]
-	if !ok {
-		return nil, fmt.Errorf("%s is not exposed", name)
-	}
-	if len(names) == 0 {
-		names = slices.Collect(maps.Keys(route.Ports))
-	}
-	if route.Tokens == nil {
-		route.Tokens = map[string]string{}
-	}
-	for _, n := range names {
-		if _, ok := route.Ports[n]; !ok {
-			return nil, fmt.Errorf("%s has no port named %q", name, n)
-		}
-		route.Tokens[n] = rand.Text()
-	}
-	if err := proxy.SaveRoute(s.Routes, name, &route); err != nil {
-		return nil, err
-	}
-	slog.Info("regenerated tokens", "box", name, "ports", names)
-	return &route, s.RoutesChanged()
-}
-
-// exposed is what expose and regen answer: every host with its token.
+// exposed is what expose answers: every host, with how many live tokens
+// open it.
 func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	if r == nil {
 		return nil
 	}
+	toks, _ := s.Tokens.List()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for n, port := range r.Ports {
-		e.Hosts[proxy.Host(n, name, s.Domain)] = api.Host{Port: port, Token: r.Tokens[n]}
+		h := api.Host{Port: port}
+		for _, t := range toks {
+			if t.Live(time.Now()) && t.Covers(token.DefaultTenant, name, n) {
+				h.Tokens++
+			}
+		}
+		e.Hosts[proxy.Host(n, name, s.Domain)] = h
 	}
 	return e
 }

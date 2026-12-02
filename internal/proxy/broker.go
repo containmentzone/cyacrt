@@ -21,7 +21,8 @@ import (
 // proxy's group can open, and answers one request per connection, a line
 // of JSON:
 //
-//	{"op":"hosts"}              a line of JSON: every exposed host (see Exposed)
+//	{"op":"state"}              a line of JSON: every exposed host and live
+//	                            token (see State)
 //	{"op":"dial","host":"<h>","port":<p>}
 //	                            "OK" with a connection to h's box and port
 //	                            passed along (SCM_RIGHTS), or "ERR <reason>";
@@ -72,8 +73,13 @@ func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) erro
 		return err
 	}
 	switch req.Op {
-	case "hosts":
-		return json.NewEncoder(c).Encode(t.exposed())
+	case "state":
+		st, err := t.state()
+		if err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			return err
+		}
+		return json.NewEncoder(c).Encode(st)
 	case "dial":
 		tg, ok := t.Lookup(req.Host)
 		if !ok {
@@ -121,15 +127,15 @@ func brokerCall(ctx context.Context, sock string, req brokerRequest) (*net.UnixC
 	return c.(*net.UnixConn), nil
 }
 
-// fetchHosts asks the daemon for the exposed hosts.
-func fetchHosts(sock string) (map[string]Exposed, error) {
-	c, err := brokerCall(context.Background(), sock, brokerRequest{Op: "hosts"})
+// fetchState asks the daemon for the exposed hosts and live tokens.
+func fetchState(sock string) (State, error) {
+	var st State
+	c, err := brokerCall(context.Background(), sock, brokerRequest{Op: "state"})
 	if err != nil {
-		return nil, err
+		return st, err
 	}
 	defer c.Close()
-	var hosts map[string]Exposed
-	return hosts, json.NewDecoder(c).Decode(&hosts)
+	return st, json.NewDecoder(c).Decode(&st)
 }
 
 // dialBroker asks the daemon for a connection to host's box, on port.

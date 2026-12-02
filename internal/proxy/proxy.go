@@ -1,8 +1,14 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cyac expose` (see Hosts), and it carries that host's token; a browser
-// without one gets a page asking for it (see askToken). The root domain
-// itself gets a splash page.
+// `cyac expose` (see Hosts), and it carries a token that covers that
+// host: one for that named port, its box, or its tenant (see package
+// token). The root domain itself gets a splash page.
+//
+// Browsers log in on the root domain (see rootLogin), which keeps the
+// tokens they gave it in its own cookie and hands each host a one-time
+// ticket for one that covers it; the host trades the ticket for a cookie
+// of its own (see hostLogin). So one box or tenant token signs a browser
+// into many hosts, while no cookie is ever shared between hosts.
 //
 // Every host sits under one root domain, so to a browser they are all the
 // same site: cookies can be scoped to the root, and SameSite does nothing
@@ -14,14 +20,13 @@ package proxy
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
+	"crypto/rand"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -37,6 +42,7 @@ import (
 
 	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/lease"
+	"github.com/containmentzone/cyacrt/internal/token"
 )
 
 const (
@@ -55,9 +61,8 @@ var splash []byte
 type Route struct {
 	// Ports maps names to ports in the box; see Hosts.
 	Ports map[string]int `json:"ports,omitempty"`
-	// Tokens maps the same names to their bearer tokens, kept until
-	// regenerated (the route file is root's, 0600). A name without one
-	// isn't served.
+	// Tokens is where tokens were kept before the token store: the
+	// daemon moves them there once (see server.ImportTokens).
 	Tokens map[string]string `json:"tokens,omitempty"`
 }
 
@@ -76,22 +81,23 @@ func Host(name, box, domain string) string {
 	return strings.ToLower(name + "." + box + "." + domain)
 }
 
-// Target is where an exposed host goes: a port on a box's own address,
-// and the hash of the host's token.
+// Target is where an exposed host goes: a named port on a box's own
+// address.
 type Target struct {
-	Box       string
-	Addr      netip.AddrPort
-	TokenHash string
+	Box  string
+	Name string // the port's name
+	Addr netip.AddrPort
 }
 
 // Table is the daemon's list of exposed hosts, from the routes, the conf
-// and the leases. The proxy only ever sees the hosts and their token
-// hashes, and reaches a box by asking the daemon for a host (see
+// and the leases. The proxy only ever sees the hosts and the hashes of
+// the tokens, and reaches a box by asking the daemon for a host (see
 // ServeBroker), so it can't reach anything that isn't exposed.
 type Table struct {
-	Conf   string // conf dir: where boxes come from
-	Leases string // lease dir: where their addresses come from (see package lease)
-	Routes string // route dir (see SaveRoute)
+	Conf   string       // conf dir: where boxes come from
+	Leases string       // lease dir: where their addresses come from (see package lease)
+	Routes string       // route dir (see SaveRoute)
+	Tokens *token.Store // what opens the hosts
 	// Domain is the root domain; port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
 
@@ -123,14 +129,7 @@ func (t *Table) Reload() error {
 			continue
 		}
 		for pname, port := range r.Ports {
-			tok := r.Tokens[pname]
-			if tok == "" {
-				continue
-			}
-			sum := sha256.Sum256([]byte(tok))
-			hosts[Host(pname, name, t.Domain)] = Target{
-				Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port)), TokenHash: hex.EncodeToString(sum[:]),
-			}
+			hosts[Host(pname, name, t.Domain)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port))}
 		}
 	}
 	t.mu.Lock()
@@ -147,23 +146,48 @@ func (t *Table) Lookup(host string) (Target, bool) {
 	return tg, ok
 }
 
-// Exposed is what the proxy knows of an exposed host: its token hash,
-// and the port behind it, which keeps connections to an old port out of
-// the pool when it changes.
+// Exposed is what the proxy knows of an exposed host: what it is, for
+// matching tokens against, and the port behind it, which keeps
+// connections to an old port out of the pool when it changes.
 type Exposed struct {
-	TokenHash string `json:"token_hash"`
-	Port      uint16 `json:"port"`
+	Tenant string `json:"tenant"`
+	Box    string `json:"box"`
+	Name   string `json:"name"`
+	Port   uint16 `json:"port"`
 }
 
-// exposed returns every exposed host.
-func (t *Table) exposed() map[string]Exposed {
+// Grant is what the proxy knows of a token: the hash of its secret, and
+// what it opens until when.
+type Grant struct {
+	Hash string `json:"hash"`
+	token.Scope
+	Expires time.Time `json:"expires,omitzero"`
+}
+
+// State is everything the proxy gets from the daemon.
+type State struct {
+	Hosts  map[string]Exposed `json:"hosts"`
+	Grants []Grant            `json:"grants"`
+}
+
+// state returns every exposed host and every live token.
+func (t *Table) state() (State, error) {
+	st := State{Hosts: map[string]Exposed{}}
 	t.mu.RLock()
-	defer t.mu.RUnlock()
-	m := make(map[string]Exposed, len(t.hosts))
 	for h, tg := range t.hosts {
-		m[h] = Exposed{TokenHash: tg.TokenHash, Port: tg.Addr.Port()}
+		st.Hosts[h] = Exposed{Tenant: token.DefaultTenant, Box: tg.Box, Name: tg.Name, Port: tg.Addr.Port()}
 	}
-	return m
+	t.mu.RUnlock()
+	if t.Tokens == nil {
+		return st, nil
+	}
+	toks, err := t.Tokens.List()
+	for _, tok := range toks {
+		if tok.Live(time.Now()) {
+			st.Grants = append(st.Grants, Grant{Hash: token.Hash(tok.Secret), Scope: tok.Scope, Expires: tok.Expires})
+		}
+	}
+	return st, err
 }
 
 // staleAfter is how long the proxy trusts the hosts it last got from the
@@ -183,6 +207,10 @@ type Server struct {
 	mu        sync.RWMutex
 	fresh     time.Time          // last successful refresh
 	hosts     map[string]Exposed // by lowercased host
+	grants    map[string]Grant   // by hash
+
+	ticketMu sync.Mutex
+	tickets  map[string]ticket // see hop
 
 	once      sync.Once
 	transport *http.Transport
@@ -200,14 +228,22 @@ func (s *Server) Refresh() error {
 
 func (s *Server) refresh() error {
 	s.tried = time.Now()
-	hosts, err := fetchHosts(s.Broker)
+	st, err := fetchState(s.Broker)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.hosts, s.fresh = hosts, s.tried
-	s.mu.Unlock()
+	s.setState(st, s.tried)
 	return nil
+}
+
+func (s *Server) setState(st State, fresh time.Time) {
+	grants := make(map[string]Grant, len(st.Grants))
+	for _, g := range st.Grants {
+		grants[g.Hash] = g
+	}
+	s.mu.Lock()
+	s.hosts, s.grants, s.fresh = st.Hosts, grants, fresh
+	s.mu.Unlock()
 }
 
 // LoadRoutes reads the routes in dir, one <box>.json each.
@@ -264,13 +300,41 @@ func (s *Server) isRoot(host string) bool {
 	return hostname(host) == strings.ToLower(s.Domain)
 }
 
-// lookup returns host, if it is exposed. A host it doesn't know may have
-// been exposed since the last refresh, so it asks the daemon again, at
-// most once a second.
-func (s *Server) lookup(host string) (Exposed, bool) {
+// lookup returns host, if it is exposed.
+func (s *Server) lookup(host string) (h Exposed, ok bool) {
 	host = hostname(host)
-	if h, ok := s.cached(host); ok || s.Broker == "" {
-		return h, ok
+	s.cached(func() { h, ok = s.hosts[host] }, &ok)
+	return h, ok
+}
+
+// grant returns the live token tok, if it covers h (or anything, if h
+// is nil).
+func (s *Server) grant(h *Exposed, tok string) (g Grant, ok bool) {
+	if tok == "" {
+		return g, false
+	}
+	hash := token.Hash(tok)
+	s.cached(func() {
+		g, ok = s.grants[hash]
+		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || g.Covers(h.Tenant, h.Box, h.Name))
+	}, &ok)
+	return g, ok
+}
+
+// cached runs find on what the proxy last heard from the daemon, if that
+// isn't stale. A host or token find misses (*ok false) may be new since,
+// so it asks the daemon again, at most once a second, and finds again.
+func (s *Server) cached(find func(), ok *bool) {
+	try := func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		*ok = false
+		if s.Broker == "" || time.Since(s.fresh) <= staleAfter {
+			find()
+		}
+	}
+	if try(); *ok || s.Broker == "" {
+		return
 	}
 	s.refreshMu.Lock()
 	if time.Since(s.tried) > time.Second {
@@ -279,17 +343,7 @@ func (s *Server) lookup(host string) (Exposed, bool) {
 		}
 	}
 	s.refreshMu.Unlock()
-	return s.cached(host)
-}
-
-func (s *Server) cached(host string) (Exposed, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.Broker != "" && time.Since(s.fresh) > staleAfter {
-		return Exposed{}, false
-	}
-	h, ok := s.hosts[host]
-	return h, ok
+	try()
 }
 
 // boxTransport reaches boxes through connections the daemon opens. Boxes
@@ -338,9 +392,16 @@ func (s *Server) HostPolicy(_ context.Context, host string) error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
-	if s.isRoot(r.Host) && r.URL.Path == "/" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(splash)
+	if s.isRoot(r.Host) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(splash)
+		case loginPath:
+			s.rootLogin(w, r)
+		default:
+			http.NotFound(w, r)
+		}
 		return
 	}
 	h, ok := s.lookup(r.Host)
@@ -350,13 +411,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path == loginPath {
-		s.login(w, r, h.TokenHash)
+		s.hostLogin(w, r, h)
 		return
 	}
 
 	tok, fromHeader := tokenFrom(r)
-	if !validToken(h.TokenHash, tok) {
-		askToken(w, r, r.URL.RequestURI(), tok != "")
+	if _, ok := s.grant(&h, tok); !ok {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
+		if wantsPage(r) {
+			s.toRoot(w, r, url.Values{"to": {hostname(r.Host)}, "next": {r.URL.RequestURI()}})
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	// Browsers add the cookie, and remembered basic auth, to requests from
@@ -405,42 +471,170 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
-// login trades a token for a cookie, so browsers needn't send it again:
-// from the token page's form (POST token and next), or from a link
-// (GET ?token=, as `cyac expose` prints).
-func (s *Server) login(w http.ResponseWriter, r *http.Request, hash string) {
-	var tok, next string
-	switch r.Method {
-	case http.MethodGet, http.MethodHead:
-		tok, next = r.URL.Query().Get("token"), "/"
-	case http.MethodPost:
-		// Only this host's own page may post here; a page elsewhere could
-		// otherwise sign the browser in with a token of its choosing.
-		if fromElsewhere(r) {
-			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+// rootLogin is the root domain's login: it takes a token from a link
+// (GET ?token=, as `cyac token` prints) or the token page's form (POST),
+// keeps it in the root's cookie, and sends the browser on to host to
+// (with a ticket, see hop) if any token it has covers to. Without one, it
+// shows the token page.
+func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
+	q, ok := loginForm(w, r)
+	if !ok {
+		return
+	}
+	tok, to, next := q.Get("token"), hostname(q.Get("to")), localPath(q.Get("next"))
+	var h *Exposed // nil: no host to go to, and any live token will do
+	if to != "" {
+		e, ok := s.lookup(to)
+		if !ok {
+			http.Error(w, "unknown host", http.StatusNotFound)
 			return
 		}
+		h = &e
+	}
+	have := rootTokens(r)
+	if tok != "" {
+		if _, ok := s.grant(h, tok); !ok {
+			askToken(w, r, to, next, true)
+			return
+		}
+		have = slices.DeleteFunc(have, func(t string) bool { _, ok := s.grant(nil, t); return !ok || t == tok })
+		have = append([]string{tok}, have...)[:min(len(have)+1, maxRootTokens)]
+		setCookie(w, strings.Join(have, "."), cookieAge)
+	}
+	if to == "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	for _, t := range have {
+		if g, ok := s.grant(h, t); ok {
+			s.hop(w, r, to, t, g, next)
+			return
+		}
+	}
+	askToken(w, r, to, next, false)
+}
+
+// maxRootTokens is how many tokens the root's cookie keeps, newest first.
+const maxRootTokens = 8
+
+// cookieAge is how long a login lasts at most; a token that expires
+// sooner takes its cookies with it.
+const cookieAge = 30 * 24 * time.Hour
+
+// rootTokens returns the tokens in the root's cookie. Tokens are base32,
+// so dots can't be in them.
+func rootTokens(r *http.Request) []string {
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	return strings.Split(c.Value, ".")
+}
+
+// A ticket lets host to set its own cookie for a token the root has: the
+// token itself never goes in a URL. It works once, for a minute.
+type ticket struct {
+	host, tok string
+	exp       time.Time
+	until     time.Time // when tok expires; zero: never
+}
+
+func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok string, g Grant, next string) {
+	id := rand.Text()
+	now := time.Now()
+	s.ticketMu.Lock()
+	if s.tickets == nil {
+		s.tickets = map[string]ticket{}
+	}
+	maps.DeleteFunc(s.tickets, func(_ string, t ticket) bool { return now.After(t.exp) })
+	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute), until: g.Expires}
+	s.ticketMu.Unlock()
+	u := url.URL{Scheme: "https", Host: to, Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
+	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+}
+
+// hostLogin is a host's end of the login: it trades a ticket from the
+// root (see hop) for this host's own cookie. Anything else goes to the
+// root's login, which is where tokens are given.
+func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h Exposed) {
+	q, ok := loginForm(w, r)
+	if !ok {
+		return
+	}
+	host := hostname(r.Host)
+	id := q.Get("ticket")
+	if id == "" {
+		// An old per-host link (?token=), or nothing: the root sorts it out.
+		s.toRoot(w, r, url.Values{"token": {q.Get("token")}, "to": {host}, "next": {q.Get("next")}})
+		return
+	}
+	s.ticketMu.Lock()
+	t, ok := s.tickets[id]
+	delete(s.tickets, id)
+	s.ticketMu.Unlock()
+	if !ok || t.host != host || time.Now().After(t.exp) {
+		s.toRoot(w, r, url.Values{"to": {host}, "next": {q.Get("next")}})
+		return
+	}
+	age := cookieAge
+	if !t.until.IsZero() {
+		age = min(age, time.Until(t.until))
+	}
+	setCookie(w, t.tok, age)
+	http.Redirect(w, r, localPath(q.Get("next")), http.StatusSeeOther)
+}
+
+// loginForm returns the login's parameters: the query of a GET, or the
+// form of a POST. Only top-level navigations and this origin's own pages
+// may log in; a page elsewhere could otherwise sign the browser in with a
+// token of its choosing, or log it in inside a frame.
+func loginForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	if fromElsewhere(r) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return nil, false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		return r.URL.Query(), true
+	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
-			return
+			return nil, false
 		}
-		tok, next = r.PostForm.Get("token"), r.PostForm.Get("next")
-	default:
-		w.Header().Set("Allow", "GET, HEAD, POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
+		return r.PostForm, true
 	}
-	if !validToken(hash, tok) {
-		askToken(w, r, next, tok != "")
-		return
+	w.Header().Set("Allow", "GET, HEAD, POST")
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return nil, false
+}
+
+// LoginURL is a link that logs a browser in with tok on the root domain,
+// and goes on to host to, unless that's empty.
+func LoginURL(domain, tok, to string) string {
+	q := url.Values{"token": {tok}}
+	if to != "" {
+		q.Set("to", to)
 	}
+	return (&url.URL{Scheme: "https", Host: strings.ToLower(domain), Path: loginPath, RawQuery: q.Encode()}).String()
+}
+
+// toRoot sends the browser to the root's login with q, minus what's empty.
+func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, q url.Values) {
+	for k, v := range q {
+		if len(v) == 0 || v[0] == "" {
+			delete(q, k)
+		}
+	}
+	u := url.URL{Scheme: "https", Host: strings.ToLower(s.Domain), Path: loginPath, RawQuery: q.Encode()}
+	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+}
+
+func setCookie(w http.ResponseWriter, value string, age time.Duration) {
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: tok, Path: "/",
-		MaxAge:   30 * 24 * 3600, // the token outlives browser restarts; regen revokes it
+		Name: cookieName, Value: value, Path: "/", MaxAge: max(int(age.Seconds()), 1),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, localPath(next), http.StatusSeeOther)
 }
 
 // tokenFrom accepts a bearer token, a basic-auth password, or the cookie.
@@ -456,14 +650,6 @@ func tokenFrom(r *http.Request) (tok string, fromHeader bool) {
 		return c.Value, false
 	}
 	return "", false
-}
-
-func validToken(hash, tok string) bool {
-	if tok == "" || hash == "" {
-		return false
-	}
-	sum := sha256.Sum256([]byte(tok))
-	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(hash)) == 1
 }
 
 // fromElsewhere reports whether a page on another origin started r, such

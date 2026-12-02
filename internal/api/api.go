@@ -13,14 +13,19 @@
 //	POST   /v1/boxes/{name}/stop     systemctl stop cybox@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
 //	DELETE /v1/boxes/{name}/route
-//	POST   /v1/boxes/{name}/route/regen  Regen → Exposed
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
+//	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
+//	POST   /v1/tokens                NewToken → Token
+//	POST   /v1/tokens/{id}/expire    Expire
+//	DELETE /v1/tokens/{id}
 //
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
 package api
+
+import "time"
 
 const DefaultSocket = "/run/cyac/cyac.sock"
 
@@ -44,21 +49,49 @@ type Expose struct {
 	Ports map[string]int `json:"ports"`
 }
 
-// Exposed answers Expose and Regen.
+// Exposed answers Expose.
 type Exposed struct {
 	Hosts map[string]Host `json:"hosts"`
 }
 
-// Host is one exposed host: the port in the box and the token it takes.
+// Host is one exposed host: the port in the box, and how many live
+// tokens open it.
 type Host struct {
-	Port  int    `json:"port"`
-	Token string `json:"token"`
+	Port   int `json:"port"`
+	Tokens int `json:"tokens"`
 }
 
-// Regen gives the named ports of an exposed box new tokens; no names
-// means all of them.
-type Regen struct {
-	Names []string `json:"names"`
+// Token opens exposed hosts: every one of a tenant's boxes, or one box
+// (Box), or one named port of it (Box and Port).
+type Token struct {
+	ID      int64     `json:"id"`
+	Tenant  string    `json:"tenant"`
+	Box     string    `json:"box,omitempty"`
+	Port    string    `json:"port,omitempty"`
+	Secret  string    `json:"secret"`
+	Note    string    `json:"note,omitempty"`
+	Created time.Time `json:"created"`
+	Expires time.Time `json:"expires,omitzero"` // zero: never
+	// Login is a link that logs a browser in with it.
+	Login string `json:"login"`
+	// Hosts are the exposed hosts it opens now, as URLs.
+	Hosts []string `json:"hosts"`
+}
+
+// NewToken makes a token. Tenant is the default tenant if empty, which
+// is the only one for now.
+type NewToken struct {
+	Tenant  string    `json:"tenant,omitempty"`
+	Box     string    `json:"box,omitempty"`
+	Port    string    `json:"port,omitempty"`
+	Note    string    `json:"note,omitempty"`
+	Expires time.Time `json:"expires,omitzero"` // zero: never
+}
+
+// Expire makes a token stop working at At (now, if zero); it stays listed
+// until deleted.
+type Expire struct {
+	At time.Time `json:"at,omitzero"`
 }
 
 // Reseed seeds the box's disk again from its Image= on its next start,
