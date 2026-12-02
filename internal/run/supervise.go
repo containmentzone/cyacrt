@@ -142,7 +142,9 @@ func (s *supervisor) serve(path string) error {
 	return nil
 }
 
-// close stops serving, and gives the last report a few seconds to go out.
+// close stops serving, and gives the reports still to go out time to:
+// one in flight and the last, each within the client's timeout. A daemon
+// that isn't running fails them at once.
 func (s *supervisor) close() {
 	if s.ln != nil {
 		s.ln.Close() // removes the socket file
@@ -150,7 +152,7 @@ func (s *supervisor) close() {
 	close(s.kick)
 	select {
 	case <-s.done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 	}
 }
 

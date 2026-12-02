@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/acme/autocert"
 
@@ -232,7 +233,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		}
 		for _, b := range boxes {
 			if b.State.Error != "" {
-				fmt.Printf("\n%s: %s\n", b.Name, b.State.Error)
+				fmt.Printf("\n%s: %s\n", b.Name, printable(b.State.Error))
 			}
 		}
 		return nil
@@ -571,6 +572,17 @@ func positional(fs *flag.FlagSet, args []string) []string {
 		args = fs.Args()[1:]
 	}
 	return pos
+}
+
+// printable drops control characters but newlines and tabs: an error
+// can quote a box's console.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // describe is a state in a few words: "running (runc)", "starting:

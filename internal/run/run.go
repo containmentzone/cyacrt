@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,10 +84,11 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 	sup := r.supervise(kind, name)
 	defer sup.close()
 	sup.set(api.Starting, "")
-	err := sup.serve(r.socket(kind, name))
-	if err == nil {
-		err = r.start(ctx, kind, name, sup)
+	if err := sup.serve(r.socket(kind, name)); err != nil {
+		// Only a restarted daemon misses it; reports still go out.
+		log.Printf("serving %s's state: %v", name, err)
 	}
+	err := r.start(ctx, kind, name, sup)
 	sup.fail(err)
 	sup.set(api.Stopping, api.OpCleanup) // ExecStopPost's turn
 	return err
