@@ -240,8 +240,11 @@ wildcard record, `*.<root domain>`, covers every host. Running `expose`
 again replaces the box's ports. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
 
-**Tokens.** Every request needs a token that covers its host, as
-`Authorization: Bearer`, as a basic-auth password, or as a cookie. A token
+**Tokens.** Every request needs a token that covers its host, in
+`X-Cyac-Authorization: Bearer` (or exe.dev's `X-Exedev-Authorization`), as
+`Authorization: Bearer` or a basic-auth password, or as a cookie. An
+`Authorization` header that isn't a token for the host is left for the
+app, so an app with its own auth keeps it. A token
 covers one named port (`<name>.<box>`), every port of a box, or every box
 of a tenant. There is one tenant, `default`, for now; it is where users
 will be kept apart later. `cyac token create <box> [<name>]` or `cyac
@@ -297,13 +300,22 @@ never touches the kernel or the conf files: boxes are whatever the files
 define, and they run in their own units, so they keep running when the
 daemon restarts. Every other command is a client that sends JSON over HTTP
 to the daemon's unix socket, `$CYAC_SOCKET` (default `/run/cyac/cyac.sock`).
-`cyac ls` lists the boxes in the conf with their status and route; `cyac
+`cyac ls` lists the boxes in the conf with their state and route; `cyac
 start` and `cyac stop` are `systemctl start|stop cybox@<name>`; `cyac
 shell` and `cyac console` upgrade their connection to a raw terminal
 stream. The endpoints are listed in `internal/api`. A box's unit logs its
 plan's commands, the seed's progress and the runtime's lifecycle
 (`journalctl -u cybox@<name>`); the daemon logs every API call
 (`journalctl -u cyac`).
+
+**States.** A box's or service's unit runs `cyac run start`, which
+supervises it: it tells the daemon of every change to its state, and
+answers on a socket in `/run/cyac-run` for a daemon that restarts and
+asks. A workload is `stopped`, `starting`, `running` or `stopping`, and
+while starting or stopping it says with what: `seeding`, `reseeding`,
+`resizing`, `filling volumes`, `booting`, `shutting down`, `cleaning up`.
+One that failed keeps the error until it next starts (or the daemon
+restarts). Only root's processes may report states.
 
 **cyac-init.** Every VM boots into a small initramfs written at each
 start, holding a static Go binary, `cyac-init`, and the box's config. As

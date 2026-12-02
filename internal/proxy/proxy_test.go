@@ -215,6 +215,65 @@ func TestCrossHost(t *testing.T) {
 	}
 }
 
+// The token can come in our own headers, exe.dev's, Authorization or the
+// cookie. Authorization is ours only when it holds the token; otherwise
+// it reaches the box untouched, and our headers never do.
+func TestTokenSources(t *testing.T) {
+	var got http.Header
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header }))
+	defer box.Close()
+	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		},
+	}
+	basic := func(pw string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pw)) }
+	for _, c := range []struct {
+		name     string
+		hdr      map[string]string
+		cookie   bool
+		code     int
+		wantAuth string // Authorization the box sees
+	}{
+		{"cyac header", map[string]string{"X-Cyac-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
+		{"exe header", map[string]string{"X-Exedev-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
+		{"cyac header, wrong", map[string]string{"X-Cyac-Authorization": "Bearer nope"}, true, 401, ""},
+		{"bearer", map[string]string{"Authorization": "Bearer tok"}, false, 200, ""},
+		{"basic", map[string]string{"Authorization": basic("tok")}, false, 200, ""},
+		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
+		{"app basic and cookie", map[string]string{"Authorization": basic("app")}, true, 200, basic("app")},
+		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},
+		{"cyac header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cyac-Authorization": "tok"}, false, 200, ""},
+		{"app bearer, cookie, from elsewhere", map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": "Bearer app"}, true, 403, ""},
+	} {
+		got = nil
+		r := httptest.NewRequest("GET", "https://pi.b.boxes.example.com/", nil)
+		for k, v := range c.hdr {
+			r.Header.Set(k, v)
+		}
+		if c.cookie {
+			r.AddCookie(&http.Cookie{Name: cookieName, Value: "tok"})
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != c.code {
+			t.Errorf("%s: %d, want %d", c.name, w.Code, c.code)
+			continue
+		}
+		if c.code != 200 {
+			continue
+		}
+		if a := got.Get("Authorization"); a != c.wantAuth {
+			t.Errorf("%s: box got Authorization %q, want %q", c.name, a, c.wantAuth)
+		}
+		for _, k := range []string{"X-Cyac-Authorization", "X-Exedev-Authorization"} {
+			if got.Get(k) != "" {
+				t.Errorf("%s: box got %s", c.name, k)
+			}
+		}
+	}
+}
+
 // The proxy learns the exposed hosts from the broker and gets its
 // connections to boxes from it; a host that isn't exposed gets nothing.
 func TestBroker(t *testing.T) {

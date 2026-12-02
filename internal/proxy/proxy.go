@@ -415,8 +415,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tok, fromHeader := tokenFrom(r)
-	if _, ok := s.grant(&h, tok); !ok {
+	// A header that isn't a token for this host is the app's own.
+	valid := func(tok string) bool { _, ok := s.grant(&h, tok); return ok }
+	tok, src := tokenFrom(r, valid)
+	if !valid(tok) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
 		if wantsPage(r) {
 			s.toRoot(w, r, url.Values{"to": {hostname(r.Host)}, "next": {r.URL.RequestURI()}})
@@ -428,8 +430,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Browsers add the cookie, and remembered basic auth, to requests from
 	// any host under the root, box or not; only this host's own pages may
 	// use them. A bearer token is never added for you.
-	bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !bearer && fromElsewhere(r) {
+	if (src == fromCookie || src == fromBasic) && fromElsewhere(r) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
@@ -447,8 +448,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					pr.Out.Header.Del(k)
 				}
 			}
-			// Our credentials are for the proxy, not the box.
-			if fromHeader {
+			// Our credentials are for the proxy, not the box. An
+			// Authorization header that wasn't our token is the app's.
+			pr.Out.Header.Del(exeHeader)
+			if src == fromBasic || src == fromBearer {
 				pr.Out.Header.Del("Authorization")
 			}
 			stripCookies(pr.Out, cookieName)
@@ -637,19 +640,43 @@ func setCookie(w http.ResponseWriter, value string, age time.Duration) {
 	})
 }
 
-// tokenFrom accepts a bearer token, a basic-auth password, or the cookie.
-// fromHeader reports whether it came from the Authorization header.
-func tokenFrom(r *http.Request) (tok string, fromHeader bool) {
-	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		return v, true
+// Where a token came from. Browsers add the cookie and remembered basic
+// auth for you; bearer tokens and our own headers they never do.
+const (
+	fromCookie = iota
+	fromBasic  // Authorization: Basic
+	fromBearer // Authorization: Bearer
+	fromHeader // X-Cyac-Authorization or X-Exedev-Authorization
+)
+
+// The headers that carry only our token, so Authorization can stay the
+// app's: ours, and exe.dev's, so clients written for it work unchanged.
+const (
+	cyacHeader = "X-Cyac-Authorization"
+	exeHeader  = "X-Exedev-Authorization"
+)
+
+// tokenFrom finds the token for a host: a bearer token in
+// X-Cyac-Authorization or X-Exedev-Authorization, else a bearer token or
+// basic-auth password in Authorization if valid says it opens the host
+// (otherwise it belongs to the app), else the cookie.
+func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
+	for _, k := range []string{cyacHeader, exeHeader} {
+		if v := r.Header.Get(k); v != "" {
+			v, _ = strings.CutPrefix(v, "Bearer ")
+			return v, fromHeader
+		}
 	}
-	if _, pw, ok := r.BasicAuth(); ok {
-		return pw, true
+	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && valid(v) {
+		return v, fromBearer
+	}
+	if _, pw, ok := r.BasicAuth(); ok && valid(pw) {
+		return pw, fromBasic
 	}
 	if c, err := r.Cookie(cookieName); err == nil {
-		return c.Value, false
+		return c.Value, fromCookie
 	}
-	return "", false
+	return "", fromCookie
 }
 
 // fromElsewhere reports whether a page on another origin started r, such
