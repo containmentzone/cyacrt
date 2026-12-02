@@ -17,10 +17,13 @@
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
+//	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
 //
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
 package api
+
+import "time"
 
 const DefaultSocket = "/run/cyac/cyac.sock"
 
@@ -29,9 +32,43 @@ type Box struct {
 	Image   string `json:"image"`
 	Network string `json:"network"`
 	IP      string `json:"ip"`
-	Status  string `json:"status"` // "stopped" or "running (<runtime>)"
+	State   State  `json:"state"`
 	Route   *Route `json:"route,omitempty"`
 }
+
+// State is what a box or service is doing, as its supervisor (the
+// `cyac run` its unit runs) last said. Phase is one of the phases below;
+// while it is Starting or Stopping, Op says what with, if anything takes
+// long enough to say. A workload no supervisor has spoken for is Stopped,
+// or Running if its runtime says so.
+//
+// A workload that failed to start, or whose cleanup failed, keeps the
+// Error while it stops, until it next starts or the daemon restarts.
+type State struct {
+	Phase   string    `json:"phase"`
+	Op      string    `json:"op,omitempty"`
+	Runtime string    `json:"runtime,omitempty"` // once Running
+	Error   string    `json:"error,omitempty"`
+	Since   time.Time `json:"since,omitzero"` // when Phase or Op last changed
+}
+
+const (
+	Stopped  = "stopped"
+	Starting = "starting"
+	Running  = "running"
+	Stopping = "stopping"
+)
+
+// Ops, by the phase they come in.
+const (
+	OpSeeding   = "seeding"         // Starting: a first disk from the image
+	OpReseeding = "reseeding"       // Starting: a new disk from the image
+	OpResizing  = "resizing"        // Starting: a disk grows to its DiskSize=/DataSize=
+	OpVolumes   = "filling volumes" // Starting: a data disk made, or new volumes filled
+	OpBooting   = "booting"         // Starting: its network, then the runtime
+	OpShutdown  = "shutting down"   // Stopping: the runtime stops it
+	OpCleanup   = "cleaning up"     // Stopping: its runtime's and network's leftovers
+)
 
 type Route struct {
 	Hosts map[string]int `json:"hosts"` // host → port in the box

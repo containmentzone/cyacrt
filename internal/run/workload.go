@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/containmentzone/cyacrt/internal/agent"
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/box"
 	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/driver"
@@ -43,7 +44,7 @@ const (
 
 // box runs b: its disk (seeded on first start), its port on the network,
 // then the runtime, in the foreground.
-func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box) error {
+func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supervisor) error {
 	want := cmp.Or(b.Workload.Runtime, os.Getenv("CYAC_RUNTIME"), vmRuntime)
 	rt, err := r.runtime(want)
 	if err != nil {
@@ -53,6 +54,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box) error {
 		return err
 	}
 	st := r.store(conf.KindBox)
+	st.Op = sup.op
 	img, err := image(st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
 	if err != nil {
 		return err
@@ -82,15 +84,16 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box) error {
 	} else {
 		m.Link.Netns = render.NetnsPath(render.BoxNetns(b.Name))
 	}
+	sup.op(api.OpBooting)
 	if err := r.up(conf.KindBox, b.Name, render.Box(c, b, tap)); err != nil {
 		return err
 	}
-	return r.run(ctx, rt, m)
+	return r.run(ctx, rt, m, sup)
 }
 
 // service runs s confined in the netns its plan builds, with the unit's
 // credentials (LoadCredential=) at /run/secrets.
-func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service) error {
+func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, sup *supervisor) error {
 	want := cmp.Or(s.Workload.Runtime, serviceRuntime)
 	if want != "runsc" && want != "runc" {
 		return fmt.Errorf("%s runs under runsc or runc, not Runtime=%s", s.Name, want)
@@ -102,7 +105,9 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service) e
 		}
 		return err
 	}
-	img, err := image(r.store(conf.KindService), s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
+	st := r.store(conf.KindService)
+	st.Op = sup.op
+	img, err := image(st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
 	if err != nil {
 		return err
 	}
@@ -119,15 +124,16 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service) e
 			return errors.New("no $CREDENTIALS_DIRECTORY: secrets come from the unit's LoadCredential=")
 		}
 	}
+	sup.op(api.OpBooting)
 	if err := r.up(conf.KindService, s.Name, render.Service(c, s)); err != nil {
 		return err
 	}
-	return r.run(ctx, rt, m)
+	return r.run(ctx, rt, m, sup)
 }
 
 // run starts m under rt and waits until it exits or ctx ends, in which
 // case it stops it. Leftovers are Stop's job (ExecStopPost=).
-func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine) error {
+func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, sup *supervisor) error {
 	if err := os.MkdirAll(m.RunDir, 0o700); err != nil {
 		return err
 	}
@@ -146,12 +152,14 @@ func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine) 
 	if err := rt.Start(m); err != nil {
 		return fmt.Errorf("start %s (%s): %w\n%s", m.Name, rt.Name(), err, consoleSince(m.ConsoleLog, from))
 	}
+	sup.running(rt.Name())
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			log.Printf("stopping %s", m.Name)
+			sup.set(api.Stopping, api.OpShutdown)
 			return rt.Stop(m)
 		case <-tick.C:
 			if !rt.Running(m) {

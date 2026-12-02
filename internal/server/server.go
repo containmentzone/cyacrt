@@ -6,6 +6,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/net/idna"
+	"golang.org/x/sys/unix"
 
 	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/conf"
@@ -46,6 +48,9 @@ type Server struct {
 	RoutesChanged func() error
 
 	mu sync.Mutex // serializes route changes
+
+	stateMu sync.Mutex
+	states  map[string]api.State // by kind/name, as supervisors report them
 }
 
 func (s *Server) Handler() http.Handler {
@@ -59,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
 	return logRequests(mux)
 }
 
@@ -135,12 +141,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	out := []api.Box{}
 	for _, name := range conf.Sorted(c.Boxes) {
 		b := c.Boxes[name]
-		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, Status: "stopped"}
+		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, State: s.state(conf.KindBox, name)}
 		if b.Address.IsValid() {
 			v.IP = b.Address.String()
-		}
-		if rt, _ := s.Run.Running(conf.KindBox, name); rt != nil {
-			v.Status = "running (" + rt.Name() + ")"
 		}
 		if rt, ok := routes[name]; ok {
 			v.Route = &api.Route{Hosts: proxy.Hosts(name, s.Domain, rt)}
@@ -148,6 +151,95 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	reply(w, out, nil)
+}
+
+// report takes a supervisor's word for what its workload is doing.
+func (s *Server) report(w http.ResponseWriter, r *http.Request) {
+	if uid, ok := r.Context().Value(peerUID{}).(uint32); !ok || uid != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(api.Error{Error: "only root's supervisors report states"})
+		return
+	}
+	var st api.State
+	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	kind, name := r.PathValue("kind"), r.PathValue("name")
+	if kind != conf.KindBox && kind != conf.KindService || !conf.ValidName(name) {
+		reply(w, nil, fmt.Errorf("no workload %s %s", kind, name))
+		return
+	}
+	s.setState(kind, name, st, true)
+	reply(w, struct{}{}, nil)
+}
+
+// Recovered takes a state the daemon asked a supervisor for when it
+// started (see run.Runner.Supervised). A report that arrived meanwhile is
+// newer, so it wins.
+func (s *Server) Recovered(kind, name string, st api.State) { s.setState(kind, name, st, false) }
+
+// setState records st for kind/name; a recovered one only if there is
+// none yet. An Error stays while the workload stops, until it starts
+// again.
+func (s *Server) setState(kind, name string, st api.State, reported bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.states == nil {
+		s.states = map[string]api.State{}
+	}
+	old, ok := s.states[kind+"/"+name]
+	if ok && !reported {
+		return
+	}
+	if st.Error == "" && (st.Phase == api.Stopping || st.Phase == api.Stopped) {
+		st.Error = old.Error
+	}
+	if st.Phase != old.Phase {
+		slog.Info("state", "kind", kind, "name", name, "phase", st.Phase, "error", st.Error)
+	}
+	s.states[kind+"/"+name] = st
+}
+
+// state is kind/name's last reported state. One no supervisor has spoken
+// for is stopped, unless its runtime says it runs: a workload started
+// before its supervisor could report.
+func (s *Server) state(kind, name string) api.State {
+	s.stateMu.Lock()
+	st, ok := s.states[kind+"/"+name]
+	s.stateMu.Unlock()
+	if ok {
+		return st
+	}
+	if rt, _ := s.Run.Running(kind, name); rt != nil {
+		return api.State{Phase: api.Running, Runtime: rt.Name()}
+	}
+	return api.State{Phase: api.Stopped}
+}
+
+type peerUID struct{}
+
+// ConnContext is the API server's http.Server.ConnContext: it notes the
+// uid of the process on the other end of the socket, for what only root
+// may do.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return ctx
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return ctx
+	}
+	var cred *unix.Ucred
+	raw.Control(func(fd uintptr) {
+		cred, err = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	})
+	if err != nil || cred == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, peerUID{}, cred.Uid)
 }
 
 // unit starts or stops the box's unit; systemd does the rest.

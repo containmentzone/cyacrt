@@ -61,3 +61,24 @@ func TestTokensPersist(t *testing.T) {
 		t.Error("a port that came back got its old token back")
 	}
 }
+
+// A stale report doesn't overwrite a newer one, and an error stays until
+// the next start.
+func TestSetState(t *testing.T) {
+	s := &Server{Run: &run.Runner{State: t.TempDir()}}
+	if st := s.state("cybox", "a"); st.Phase != api.Stopped {
+		t.Errorf("unreported: %+v", st)
+	}
+	report := func(st api.State) { s.setState("cybox", "a", st, true) }
+	report(api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom"})
+	s.Recovered("cybox", "a", api.State{Phase: api.Running})
+	report(api.State{Phase: api.Stopped})
+	if st := s.state("cybox", "a"); st.Phase != api.Stopped || st.Error != "boom" {
+		t.Errorf("after stop: %+v", st)
+	}
+	// Starting was skipped: the next start's first report is Running.
+	report(api.State{Phase: api.Running})
+	if st := s.state("cybox", "a"); st.Error != "" {
+		t.Errorf("error outlived a start: %+v", st)
+	}
+}

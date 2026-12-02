@@ -72,6 +72,15 @@ type Store struct {
 	Dir     string
 	Dataset string
 	Images  Images
+	// Op, if set, hears of each long step as it begins (api.OpSeeding,
+	// OpReseeding, OpResizing, OpVolumes), for the workload's state.
+	Op func(op string)
+}
+
+func (s Store) op(op string) {
+	if s.Op != nil {
+		s.Op(op)
+	}
 }
 
 func (s Store) DiskPath(name string) string { return device(s.volume(name)) }

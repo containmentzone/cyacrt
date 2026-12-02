@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"golang.org/x/term"
 
@@ -28,6 +29,14 @@ func New(socket string) *Client {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}
 	return &Client{Socket: socket, http: &http.Client{Transport: &http.Transport{DialContext: dial}}}
+}
+
+// WithTimeout is c with a limit on each whole request, for callers that
+// mustn't hang on a stuck daemon. Not for exec and console streams.
+func (c *Client) WithTimeout(d time.Duration) *Client {
+	h := *c.http
+	h.Timeout = d
+	return &Client{Socket: c.Socket, http: &h}
 }
 
 // Do sends in (if non-nil) as JSON and decodes the reply into out (if non-nil).
