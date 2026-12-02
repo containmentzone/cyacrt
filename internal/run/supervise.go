@@ -153,6 +153,7 @@ func (s *supervisor) close() {
 	select {
 	case <-s.done:
 	case <-time.After(12 * time.Second):
+		log.Printf("gave up telling the daemon %s is %s", s.name, s.state().Phase)
 	}
 }
 
