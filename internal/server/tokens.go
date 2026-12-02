@@ -135,6 +135,21 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
 	reply(w, struct{}{}, err)
 }
 
+// dropPortTokens deletes box's port tokens, which go with its route, as
+// they always have: exposing it again doesn't bring old links back. Its
+// box and tenant tokens stay.
+func (s *Server) dropPortTokens(box string) error {
+	toks, err := s.Tokens.List()
+	for _, t := range toks {
+		if err == nil && t.Box == box && t.Port != "" {
+			if err = s.Tokens.Delete(t.ID); err == nil {
+				slog.Info("deleted token", "id", t.ID, "scope", t.Scope.String())
+			}
+		}
+	}
+	return err
+}
+
 // ImportTokens moves the per-port tokens that routes used to keep into
 // store, as port tokens that never expire, so links made before the
 // token store keep working. It's safe to run again.

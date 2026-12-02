@@ -363,6 +363,9 @@ func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
 		err = proxy.SaveRoute(s.Routes, name, nil)
 	}
 	if err == nil {
+		err = s.dropPortTokens(name)
+	}
+	if err == nil {
 		slog.Info("removed route", "box", name)
 		err = s.RoutesChanged()
 	}

@@ -253,7 +253,7 @@ token create --tenant` makes one, which expires in 90 days unless
 it's for. `cyac token ls [<box> [<name>]]` lists the tokens that open
 those hosts, each with its secret, a login link and the hosts it opens
 now; `cyac token expire <id> [<in>]` stops one working (it stays listed),
-and `cyac token rm <id>` removes it. The daemon keeps them in sqlite at
+and `cyac token rm <id>` removes it. `unexpose` removes the box's port tokens with its route; its box and tenant tokens stay. The daemon keeps them in sqlite at
 `$CYAC_DIR/tokens.db` (root's, 0600), in plain (a `format` column leaves
 room to hash them later); the proxy only ever gets their SHA-256. Tokens
 that routes kept before are imported on the daemon's first start as port

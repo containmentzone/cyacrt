@@ -133,6 +133,16 @@ func TestTokens(t *testing.T) {
 	if call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80, "api": 3000}}, &e); e.Hosts["web.a.x.test"].Tokens != 1 {
 		t.Errorf("expired token counted: %+v", e)
 	}
+
+	// Unexposing drops the box's port tokens, and only those.
+	var p2 api.Token
+	call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "api"}, &p2)
+	if code := call(t, h, "DELETE", "/v1/boxes/a/route", nil, nil); code != 200 {
+		t.Fatalf("unexpose: %d", code)
+	}
+	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID}) {
+		t.Errorf("after unexpose: %v", got)
+	}
 }
 
 // Routes' old per-port tokens move to the store, once.
