@@ -687,14 +687,19 @@ func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
 	return "", fromCookie
 }
 
-// authToken reports whether Authorization holds a token valid says is
-// one, as a bearer token or basic-auth password.
+// authToken reports whether any Authorization header holds a token valid
+// says is one, as a bearer token or basic-auth password.
 func authToken(r *http.Request, valid func(string) bool) bool {
-	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && valid(v) {
-		return true
+	for _, v := range r.Header.Values("Authorization") {
+		if b, ok := strings.CutPrefix(v, "Bearer "); ok && valid(b) {
+			return true
+		}
+		one := http.Request{Header: http.Header{"Authorization": {v}}}
+		if _, pw, ok := one.BasicAuth(); ok && valid(pw) {
+			return true
+		}
 	}
-	_, pw, ok := r.BasicAuth()
-	return ok && valid(pw)
+	return false
 }
 
 // fromElsewhere reports whether a page on another origin started r, such

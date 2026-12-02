@@ -244,6 +244,7 @@ func TestTokenSources(t *testing.T) {
 		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
 		{"app basic and cookie", map[string]string{"Authorization": basic("app")}, true, 200, basic("app")},
 		{"another box's token and cookie", map[string]string{"Authorization": "Bearer cee"}, true, 200, ""},
+		{"app's and another box's token, and cookie", map[string]string{"Authorization": "Bearer app\nBearer cee"}, true, 200, ""},
 		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cee")}, true, 200, ""},
 		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},
 		{"cyac header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cyac-Authorization": "tok"}, false, 200, ""},
@@ -252,7 +253,9 @@ func TestTokenSources(t *testing.T) {
 		got = nil
 		r := httptest.NewRequest("GET", "https://pi.b.boxes.example.com/", nil)
 		for k, v := range c.hdr {
-			r.Header.Set(k, v)
+			for _, v := range strings.Split(v, "\n") { // several headers
+				r.Header.Add(k, v)
+			}
 		}
 		if c.cookie {
 			r.AddCookie(&http.Cookie{Name: cookieName, Value: "tok"})
@@ -266,7 +269,7 @@ func TestTokenSources(t *testing.T) {
 		if c.code != 200 {
 			continue
 		}
-		if a := got.Get("Authorization"); a != c.wantAuth {
+		if a := strings.Join(got.Values("Authorization"), ", "); a != c.wantAuth {
 			t.Errorf("%s: box got Authorization %q, want %q", c.name, a, c.wantAuth)
 		}
 		for _, k := range []string{"X-Cyac-Authorization", "X-Exedev-Authorization"} {
