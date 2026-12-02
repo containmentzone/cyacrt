@@ -32,7 +32,10 @@ assessment of 2026-11-27).
   small and stateless, so each box pod gets its own copy instead of one
   shared, multi-homed service. State they keep (caches) need not be
   consistent across a network. This removes cross-node service
-  placement and service multi-homing from the problem.
+  placement and service multi-homing from the problem. Cost: sidecars a
+  box uses share its pod netns and address, so two of them can't listen
+  on the same port (today each service has its own address); ports
+  must be checked per box at load.
 
 ## Inventory
 
@@ -72,9 +75,9 @@ Each row: what blocks, where it lives, the slow-move step.
 | N1 | A network is a Linux bridge on one host. | `render.Network` | Kube-OVN logical switch. Nothing to do on one node. **K** |
 | N2 | A gateway is a netns on one host: the single egress for its networks. | `render.Gateway` | vpc-nat-gateway (pinned pod). WireGuard gateways become a pod with the wg config as Secret. **K** |
 | N3 | Port security is nft MAC+IP pinning per bridge port. | `render` (`pinTable`) | OVN port security. Keep the rule "pinned at attach, not trusted from guest". **K** |
-| N4 | Services are multi-homed by veth legs into each network + a /31 to the gateway. | `render.Service` | Gone on kube: a service is a sidecar in each box's pod, no Multus. **Open:** a sidecar shares the pod netns, so "net → svc → gw" as a separate egress path needs another seam. With R1's shim it falls out: the VM sees only its tap into the pod netns, where sidecars and the pod's uplink live. For container boxes it needs nft by cgroup/uid inside the pod. **K** |
+| N4 | Services are multi-homed by veth legs into each network + a /31 to the gateway. | `render.Service` | Gone on kube: a service is a sidecar in each box's pod, no Multus. **Open:** a sidecar shares the pod netns, so "net → svc → gw" as a separate egress path needs another seam. With R1's shim the VM sees only its tap into the pod netns, which gives a seam but not the path: the pod still needs routing/nft that sends tap traffic to the sidecars and keeps it off the uplink. For container boxes it needs nft by cgroup/uid inside the pod. **K** |
 | N5 | Proxy reaches a box via the daemon dialing from *inside* it (setns / vsock). | `proxy/broker.go`, `driver.Runtime.Dial` | Broker becomes per-node; proxy picks the node from placement. On kube with OVN, the proxy needs a leg into tenant VPCs, or keeps a per-node broker (DaemonSet). **Decision owed.** **K** |
-| N7 | A service's name resolves to its address on the network today. | `dns`, `render.Service` | As a sidecar it is the box's own pod: answer service names with the pod address (or 127.0.0.1) per box. **K** |
+| N7 | A service's name resolves to its address on the network today. | `dns`, `render.Service` | As a sidecar it is the box's own pod: answer service names per box with an address the box can reach: 127.0.0.1 for container boxes, the pod-side address of the tap for VMs (guest loopback is the guest's). **K** |
 | N6 | DNS is flat `<name>.cyac.internal`. | `render.Domain` | With T1: `<name>.<tenant>.cyac.internal`, or per-VPC resolvers keep names flat inside a tenant. **S** |
 
 ### Scheduling and runtime
