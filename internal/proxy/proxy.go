@@ -61,6 +61,12 @@ var splash []byte
 type Route struct {
 	// Ports maps names to ports in the box; see Hosts.
 	Ports map[string]int `json:"ports,omitempty"`
+	// Ports is what is served: ImageExpositions, the image's expose
+	// labels, with UserExpositions, the ports `cyac expose` named, on
+	// top. UserExpositions is nil in a route saved before the two were
+	// kept apart, so it isn't omitted when empty.
+	UserExpositions  map[string]int `json:"user_expositions"`
+	ImageExpositions map[string]int `json:"image_expositions,omitempty"`
 }
 
 // Hosts returns the hosts box answers at under domain, with their ports:
