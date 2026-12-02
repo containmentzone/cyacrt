@@ -18,8 +18,9 @@ import (
 
 // writeBoxInfo replaces /run/cyac/box.json in a box with $1, unless it
 // holds that already. It needs only a shell, so it works the same in
-// every runtime, whatever the box's init.
-const writeBoxInfo = `[ "$(cat /run/cyac/box.json 2>/dev/null)" = "$1" ] || { mkdir -p /run/cyac && printf '%s\n' "$1" >/run/cyac/box.json.new && mv -f /run/cyac/box.json.new /run/cyac/box.json; }`
+// every runtime, whatever the box's init. NixOS keeps its tools out of
+// the PATH runc gives commands.
+const writeBoxInfo = `PATH=$PATH:/run/current-system/sw/bin; [ "$(cat /run/cyac/box.json 2>/dev/null)" = "$1" ] || { mkdir -p /run/cyac && printf '%s\n' "$1" >/run/cyac/box.json.new && mv -f /run/cyac/box.json.new /run/cyac/box.json; }`
 
 // boxInfoRefresh is how often a box gets its info again though it didn't
 // change: a VM that reboots in place keeps running to the host but
