@@ -52,8 +52,14 @@ type Server struct {
 
 	mu sync.Mutex // serializes route changes
 
+	syncMu   sync.Mutex        // serializes SyncBoxInfo
+	infoErrs map[string]string // its last error by box, under syncMu
+
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
+	// infos is the BoxInfo last written into each running box, by name
+	// (see SyncBoxInfo); a box that starts or stops loses its entry.
+	infos map[string]string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -203,6 +209,9 @@ func (s *Server) setState(kind, name string, st api.State, reported bool) {
 		st.Error = old.Error
 	}
 	if st.Phase != old.Phase {
+		if kind == conf.KindBox {
+			delete(s.infos, name) // a new run has a new /run
+		}
 		slog.Info("state", "kind", kind, "name", name, "phase", st.Phase, "error", st.Error)
 	}
 	s.states[kind+"/"+name] = st
@@ -332,6 +341,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, err
 	}
 	slog.Info("exposed route", "box", name, "ports", ports)
+	go s.SyncBoxInfo()
 	return route, s.RoutesChanged()
 }
 
@@ -374,6 +384,7 @@ func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		slog.Info("removed route", "box", name)
 		err = s.RoutesChanged()
+		go s.SyncBoxInfo()
 	}
 	reply(w, struct{}{}, err)
 }

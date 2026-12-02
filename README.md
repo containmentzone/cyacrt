@@ -240,6 +240,20 @@ wildcard record, `*.<root domain>`, covers every host. Running `expose`
 again replaces the box's ports. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
 
+**Box info.** A running box finds its own names and exposed hosts in
+`/run/cyac/box.json`, so what runs in it (or a coding agent) can set up
+apps for the hosts they answer at:
+
+```json
+{"name":"dev","domain":"example.com","internal":"dev.cyac.internal",
+ "ports":{"pi":{"port":8787,"host":"pi.dev.example.com","url":"https://pi.dev.example.com/"}}}
+```
+
+The daemon writes it with `sh` through the same path as `cyac shell`, once
+a box runs and within a few seconds of `expose` or `unexpose`, so it
+follows changes without a restart. It holds no tokens. `ports` is empty
+until the box is exposed.
+
 **Tokens.** Every request needs a token that covers its host, in
 `X-Cyac-Authorization: Bearer` (or exe.dev's `X-Exedev-Authorization`), as
 `Authorization: Bearer` or a basic-auth password, or as a cookie. An

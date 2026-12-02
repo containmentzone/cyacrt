@@ -357,6 +357,12 @@ func daemon(socket string, args []string) error {
 	srv := &server.Server{
 		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
 	}
+	// Boxes learn their hosts once they run, and again when routes change.
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			srv.SyncBoxInfo()
+		}
+	}()
 	slog.Info("API listening", "socket", socket)
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
 	go func() { log.Fatal(hs.Serve(ln)) }()

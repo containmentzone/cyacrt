@@ -77,6 +77,24 @@ type Route struct {
 	Hosts map[string]int `json:"hosts"` // host → port in the box
 }
 
+// BoxInfo is what a running box learns about itself, in
+// /run/cyac/box.json: its names, and where the proxy serves its named
+// ports. It holds no tokens.
+type BoxInfo struct {
+	Name     string             `json:"name"`
+	Domain   string             `json:"domain"`   // the root domain
+	Internal string             `json:"internal"` // its name in cyac's DNS
+	Ports    map[string]BoxPort `json:"ports"`    // by name; none until exposed
+}
+
+// BoxPort is one exposed named port: the port in the box, and where the
+// proxy serves it.
+type BoxPort struct {
+	Port int    `json:"port"`
+	Host string `json:"host"`
+	URL  string `json:"url"`
+}
+
 // Expose replaces the box's route. Each named port answers at
 // <name>.<box>.<root domain>.
 // Ports go on top of the image's default exposes (see box.Box.Expose).
