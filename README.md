@@ -242,8 +242,10 @@ again replaces the box's ports; each host keeps its own token until
 `expose` is also how to see the tokens again. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
 Every request needs its host's token,
-as `Authorization: Bearer`, as a basic-auth password, or as a cookie set by
-visiting `/__cyac/login?token=…`. A browser without one gets a page that
+in `X-Cyac-Authorization: Bearer` (or exe.dev's `X-Exedev-Authorization`),
+as `Authorization: Bearer` or a basic-auth password, or as a cookie set by
+visiting `/__cyac/login?token=…`. An `Authorization` header that isn't the
+host's token is left for the app, so an app with its own auth keeps it. A browser without one gets a page that
 asks for the token (no basic-auth prompt) and posts it to
 `/__cyac/login` on the same host, which sets the cookie and goes back to
 the page it came from; a box that doesn't answer gets a "box
