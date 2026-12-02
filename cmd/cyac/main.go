@@ -336,9 +336,6 @@ func daemon(socket string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := server.ImportTokens(routes, tokens); err != nil {
-		return fmt.Errorf("importing route tokens: %w", err)
-	}
 	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: *domain}
 	if err := table.Reload(); err != nil {
 		return err

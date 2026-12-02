@@ -154,39 +154,3 @@ func (s *Server) dropPortTokens(box string, keep []string) error {
 	}
 	return err
 }
-
-// ImportTokens moves the per-port tokens that routes used to keep into
-// store, as port tokens that never expire, so links made before the
-// token store keep working. It's safe to run again.
-func ImportTokens(routes string, store *token.Store) error {
-	saved, err := proxy.LoadRoutes(routes)
-	if err != nil {
-		return err
-	}
-	have, err := store.List()
-	if err != nil {
-		return err
-	}
-	for _, box := range slices.Sorted(maps.Keys(saved)) {
-		rt := saved[box]
-		if len(rt.Tokens) == 0 {
-			continue
-		}
-		for _, n := range slices.Sorted(maps.Keys(rt.Tokens)) {
-			sec := rt.Tokens[n]
-			if sec == "" || slices.ContainsFunc(have, func(t token.Token) bool { return t.Secret == sec }) {
-				continue
-			}
-			t, err := store.Add(token.Token{Scope: token.Scope{Tenant: token.DefaultTenant, Box: box, Port: n}, Secret: sec, Note: "imported"})
-			if err != nil {
-				return err
-			}
-			slog.Info("imported token", "id", t.ID, "box", box, "port", n)
-		}
-		rt.Tokens = nil
-		if err := proxy.SaveRoute(routes, box, &rt); err != nil {
-			return err
-		}
-	}
-	return nil
-}

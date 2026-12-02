@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/containmentzone/cyacrt/internal/api"
-	"github.com/containmentzone/cyacrt/internal/proxy"
 	"github.com/containmentzone/cyacrt/internal/run"
 	"github.com/containmentzone/cyacrt/internal/token"
 )
@@ -153,28 +152,6 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-// Routes' old per-port tokens move to the store, once.
-func TestImportTokens(t *testing.T) {
-	s := testServer(t)
-	if err := proxy.SaveRoute(s.Routes, "a", &proxy.Route{Ports: map[string]int{"web": 80, "api": 3000}, Tokens: map[string]string{"web": "tweb", "api": "tapi"}}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := ImportTokens(s.Routes, s.Tokens); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ts, _ := s.Tokens.List()
-	if len(ts) != 2 || ts[0].Secret != "tapi" || ts[0].Port != "api" || ts[0].Box != "a" || !ts[0].Expires.IsZero() || ts[1].Secret != "tweb" || ts[1].Note != "imported" {
-		t.Errorf("imported %+v", ts)
-	}
-	routes, _ := proxy.LoadRoutes(s.Routes)
-	if r := routes["a"]; len(r.Tokens) != 0 || r.Ports["web"] != 80 {
-		t.Errorf("route after import %+v", r)
-	}
-}
-
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // A stale report doesn't overwrite a newer one, and an error stays until
 // the next start.

@@ -61,9 +61,6 @@ var splash []byte
 type Route struct {
 	// Ports maps names to ports in the box; see Hosts.
 	Ports map[string]int `json:"ports,omitempty"`
-	// Tokens is where tokens were kept before the token store: the
-	// daemon moves them there once (see server.ImportTokens).
-	Tokens map[string]string `json:"tokens,omitempty"`
 }
 
 // Hosts returns the hosts box answers at under domain, with their ports:

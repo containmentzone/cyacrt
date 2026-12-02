@@ -256,8 +256,8 @@ now; `cyac token expire <id> [<in>]` stops one working (it stays listed),
 and `cyac token rm <id>` removes it. `unexpose` removes the box's port tokens with its route; its box and tenant tokens stay. The daemon keeps them in sqlite at
 `$CYAC_DIR/tokens.db` (root's, 0600), in plain (a `format` column leaves
 room to hash them later); the proxy only ever gets their SHA-256. Tokens
-that routes kept before are imported on the daemon's first start as port
-tokens that never expire.
+made before the token store are not carried over: make new ones with
+`cyac token create`.
 
 Browsers log in on the root domain, never on a box's host:
 `https://<root>/__cyac/login?token=…` (the link `cyac token` prints), or
