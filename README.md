@@ -239,9 +239,13 @@ and the proxy, and one
 wildcard record, `*.<root domain>`, covers every host. Running `expose`
 again replaces the box's ports; each host keeps its own token until
 `cyac regen <box> [<name>...]` replaces it (or `unexpose` drops it), so
-`expose` is also how to see the tokens again. The root domain itself answers
+`expose` is also how to see the tokens again. `cyac expose --public
+<name> <box>` (repeatable) makes that port public instead: it takes no
+token, and anyone who finds the host may use it, so the proxy leaves
+everything, `Authorization` included, to the box. It stays public when
+exposed again, until `regen` gives it a token. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
-Every request needs its host's token,
+Every request to any other host needs its host's token,
 as `Authorization: Bearer`, as a basic-auth password, or as a cookie set by
 visiting `/__cyac/login?token=…`. A browser without one gets a page that
 asks for the token (no basic-auth prompt) and posts it to
@@ -371,6 +375,7 @@ cyac ls
 cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
 cyac expose web app=8000           # https://app.web.… and the image's defaults; prints their tokens
+cyac expose --public site web       # https://site.web.… takes no token
 cyac regen web app                  # a new token for app.web.…
 cyac unexpose web
 cyac stop web

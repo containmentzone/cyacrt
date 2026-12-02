@@ -61,3 +61,38 @@ func TestTokensPersist(t *testing.T) {
 		t.Error("a port that came back got its old token back")
 	}
 }
+
+// --public makes the ports it names public, and they stay public when
+// exposed again; regen makes them private again.
+func TestPublicPersists(t *testing.T) {
+	confDir := t.TempDir()
+	for name, content := range map[string]string{
+		"dev.cynetwork": "[Network]\n",
+		"a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
+	} {
+		if err := os.WriteFile(filepath.Join(confDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{
+		Conf: confDir, Routes: filepath.Join(t.TempDir(), "routes"), Domain: "x.test",
+		Run: &run.Runner{State: t.TempDir()}, RoutesChanged: func() error { return nil },
+	}
+	ports := map[string]int{"web": 80, "pi": 8787}
+	if _, err := s.addRoute("a", api.Expose{Ports: ports, Public: []string{"nope"}}); err == nil {
+		t.Error("made a port public that isn't exposed")
+	}
+	r, err := s.addRoute("a", api.Expose{Ports: ports, Public: []string{"web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Public["web"] || r.Tokens["web"] != "" || r.Public["pi"] || r.Tokens["pi"] == "" {
+		t.Fatalf("public web: %+v", r)
+	}
+	if r, err = s.addRoute("a", api.Expose{Ports: ports}); err != nil || !r.Public["web"] || r.Public["pi"] {
+		t.Errorf("re-expose: %+v, %v", r, err)
+	}
+	if r, err = s.regenTokens("a", []string{"web"}); err != nil || r.Public["web"] || r.Tokens["web"] == "" {
+		t.Errorf("regen web: %+v, %v", r, err)
+	}
+}

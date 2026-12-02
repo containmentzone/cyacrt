@@ -42,9 +42,9 @@ func TestTable(t *testing.T) {
 	if err := SaveRoute(routes, "a", &Route{Ports: map[string]int{"web": 8080}, Tokens: map[string]string{"web": "ta"}}); err != nil {
 		t.Fatal(err)
 	}
-	// "old" has no token: not served.
-	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000, "old": 1},
-		Tokens: map[string]string{"ui": "tui", "api": "tapi"}}); err != nil {
+	// "old" has no token: not served. "site" has none either, but is public.
+	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000, "old": 1, "site": 8788},
+		Tokens: map[string]string{"ui": "tui", "api": "tapi"}, Public: map[string]bool{"site": true}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := SaveRoute(routes, "gone", &Route{Ports: map[string]int{"web": 80}}); err != nil {
@@ -80,6 +80,9 @@ func TestTable(t *testing.T) {
 		if !ok || int(tg.Addr.Port()) != want.port || !validToken(tg.TokenHash, want.tok) || tg.Addr.Addr().String() != "10.42.0.4" {
 			t.Errorf("%s: %+v, %v", host, tg, ok)
 		}
+	}
+	if tg, ok := s.Lookup("site.b.boxes.example.com"); !ok || !tg.Public || tg.TokenHash != "" || tg.Addr.Port() != 8788 {
+		t.Errorf("site: %+v, %v", tg, ok)
 	}
 	for _, host := range []string{"b.boxes.example.com", "x.b.boxes.example.com", "old.b.boxes.example.com", "web.gone.boxes.example.com"} {
 		if _, ok := s.Lookup(host); ok {
@@ -198,6 +201,39 @@ func TestCrossHost(t *testing.T) {
 		}
 		if v := w.Header().Values("Vary"); !slices.Contains(v, "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest") {
 			t.Errorf("%s: Vary %q", c.name, v)
+		}
+	}
+}
+
+// A public host lets anyone in, from anywhere, and hands the box its
+// own Authorization header; the proxy's cookie still never reaches it.
+func TestPublic(t *testing.T) {
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie(cookieName); err == nil {
+			t.Error("box got the proxy cookie")
+		}
+		io.WriteString(w, r.URL.Path+" "+r.Header.Get("Authorization"))
+	}))
+	defer box.Close()
+	s := &Server{Domain: "boxes.example.com", hosts: map[string]Exposed{"site.b.boxes.example.com": {Public: true, Port: 80}},
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		},
+	}
+	for path, hdr := range map[string]map[string]string{
+		"/":             nil,
+		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
+		loginPath:       nil,
+		"/with-cookie/": {"Cookie": cookieName + "=stale"},
+	} {
+		r := httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil)
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if want := path + " " + hdr["Authorization"]; w.Code != 200 || w.Body.String() != want {
+			t.Errorf("%s: %d %q, want %q", path, w.Code, w.Body, want)
 		}
 	}
 }
