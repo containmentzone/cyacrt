@@ -67,13 +67,18 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
+	// Routes first: a token made but not shown would be lost.
+	routes, err := proxy.LoadRoutes(s.Routes)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
 	t, err := s.newToken(req)
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
-	reply(w, s.apiToken(t, routes), err)
+	reply(w, s.apiToken(t, routes), nil)
 }
 
 func (s *Server) newToken(req api.NewToken) (token.Token, error) {

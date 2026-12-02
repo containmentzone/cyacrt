@@ -418,6 +418,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A header that isn't a token for this host is the app's own.
 	valid := func(tok string) bool { _, ok := s.grant(&h, tok); return ok }
 	tok, src := tokenFrom(r, valid)
+	// Any token of ours in Authorization is the proxy's, even one for
+	// other hosts, which this box mustn't see.
+	ours := src == fromBasic || src == fromBearer || authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok })
 	if !valid(tok) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
 		if wantsPage(r) {
@@ -449,9 +452,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			// Our credentials are for the proxy, not the box. An
-			// Authorization header that wasn't our token is the app's.
+			// Authorization header that isn't one of our tokens is the app's.
 			pr.Out.Header.Del(exeHeader)
-			if src == fromBasic || src == fromBearer {
+			if ours {
 				pr.Out.Header.Del("Authorization")
 			}
 			stripCookies(pr.Out, cookieName)
@@ -505,12 +508,16 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		setCookie(w, strings.Join(have, "."), cookieAge)
 	}
 	if to == "" {
+		if tok == "" { // opened by hand: ask
+			askToken(w, r, "", next, false)
+			return
+		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	for _, t := range have {
-		if g, ok := s.grant(h, t); ok {
-			s.hop(w, r, to, t, g, next)
+		if _, ok := s.grant(h, t); ok {
+			s.hop(w, r, to, t, next)
 			return
 		}
 	}
@@ -539,10 +546,9 @@ func rootTokens(r *http.Request) []string {
 type ticket struct {
 	host, tok string
 	exp       time.Time
-	until     time.Time // when tok expires; zero: never
 }
 
-func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok string, g Grant, next string) {
+func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok, next string) {
 	id := rand.Text()
 	now := time.Now()
 	s.ticketMu.Lock()
@@ -550,7 +556,7 @@ func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok string, g G
 		s.tickets = map[string]ticket{}
 	}
 	maps.DeleteFunc(s.tickets, func(_ string, t ticket) bool { return now.After(t.exp) })
-	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute), until: g.Expires}
+	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute)}
 	s.ticketMu.Unlock()
 	u := url.URL{Scheme: "https", Host: to, Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
@@ -575,13 +581,15 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h Exposed) {
 	t, ok := s.tickets[id]
 	delete(s.tickets, id)
 	s.ticketMu.Unlock()
-	if !ok || t.host != host || time.Now().After(t.exp) {
+	// The token may have gone since the root handed the ticket out.
+	g, live := s.grant(&h, t.tok)
+	if !ok || t.host != host || time.Now().After(t.exp) || !live {
 		s.toRoot(w, r, url.Values{"to": {host}, "next": {q.Get("next")}})
 		return
 	}
 	age := cookieAge
-	if !t.until.IsZero() {
-		age = min(age, time.Until(t.until))
+	if !g.Expires.IsZero() {
+		age = min(age, time.Until(g.Expires))
 	}
 	setCookie(w, t.tok, age)
 	http.Redirect(w, r, localPath(q.Get("next")), http.StatusSeeOther)
@@ -677,6 +685,16 @@ func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
 		return c.Value, fromCookie
 	}
 	return "", fromCookie
+}
+
+// authToken reports whether Authorization holds a token valid says is
+// one, as a bearer token or basic-auth password.
+func authToken(r *http.Request, valid func(string) bool) bool {
+	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && valid(v) {
+		return true
+	}
+	_, pw, ok := r.BasicAuth()
+	return ok && valid(pw)
 }
 
 // fromElsewhere reports whether a page on another origin started r, such

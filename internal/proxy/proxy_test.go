@@ -31,13 +31,14 @@ var testHosts = map[string]Exposed{
 	"web.c.boxes.example.com": {Tenant: token.DefaultTenant, Box: "c", Name: "web", Port: 80},
 }
 
-// testGrants are "tok" for pi.b, "box" for b, "all" for the tenant, and
-// "old", which expired, for the tenant.
+// testGrants are "tok" for pi.b, "box" for b, "cee" for c, "all" for the
+// tenant, and "old", which expired, for the tenant.
 func testGrants() map[string]Grant {
 	m := map[string]Grant{}
 	for tok, g := range map[string]Grant{
 		"tok": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "b", Port: "pi"}},
 		"box": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "b"}},
+		"cee": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "c"}},
 		"all": {Scope: token.Scope{Tenant: token.DefaultTenant}, Expires: time.Now().Add(time.Hour)},
 		"old": {Scope: token.Scope{Tenant: token.DefaultTenant}, Expires: time.Now().Add(-time.Hour)},
 	} {
@@ -242,6 +243,8 @@ func TestTokenSources(t *testing.T) {
 		{"basic", map[string]string{"Authorization": basic("tok")}, false, 200, ""},
 		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
 		{"app basic and cookie", map[string]string{"Authorization": basic("app")}, true, 200, basic("app")},
+		{"another box's token and cookie", map[string]string{"Authorization": "Bearer cee"}, true, 200, ""},
+		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cee")}, true, 200, ""},
 		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},
 		{"cyac header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cyac-Authorization": "tok"}, false, 200, ""},
 		{"app bearer, cookie, from elsewhere", map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": "Bearer app"}, true, 403, ""},
@@ -487,6 +490,10 @@ func TestLogin(t *testing.T) {
 		t.Errorf("stale cookie: to %s", u)
 	}
 
+	// The root opened by hand: the token page.
+	if w := serve("GET", root+loginPath, nav, "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), "Establish neural link") {
+		t.Errorf("bare root login: %d", w.Code)
+	}
 	// The root without a token for the host: the token page.
 	w = serve("GET", root+loginPath+"?to=pi.b.boxes.example.com&next=/x", sibling, "", nil)
 	body := w.Body.String()
@@ -538,6 +545,12 @@ func TestLogin(t *testing.T) {
 	hop = loc(serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
 	if c := cookie(serve("GET", hop.String(), sibling, "", nil)); c == nil || c.MaxAge > 3600 || c.MaxAge < 3500 {
 		t.Errorf("short-lived token's cookie %+v", c)
+	}
+	// A ticket for a token that went since doesn't work.
+	hop = loc(serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "cee", nil))
+	delete(s.grants, token.Hash("cee"))
+	if w := serve("GET", hop.String(), sibling, "", nil); cookie(w) != nil || loc(w).Host != "boxes.example.com" {
+		t.Error("ticket outlived its token")
 	}
 	// An old per-host link goes through the root.
 	if u := loc(serve("GET", "https://pi.b.boxes.example.com"+loginPath+"?token=tok", nav, "", nil)); u.Host != "boxes.example.com" || u.Query().Get("token") != "tok" || u.Query().Get("to") != "pi.b.boxes.example.com" {
