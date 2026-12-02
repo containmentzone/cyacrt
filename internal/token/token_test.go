@@ -69,6 +69,10 @@ func TestStore(t *testing.T) {
 	if err := s.Expire(ts[1].ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	// Expiring later never extends a token.
+	if err := s.Expire(ts[1].ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Delete(ts[0].ID); err != nil {
 		t.Fatal(err)
 	}

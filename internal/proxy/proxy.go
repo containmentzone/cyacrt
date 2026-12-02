@@ -671,11 +671,13 @@ const (
 func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
 	for _, k := range []string{cyacHeader, exeHeader} {
 		if v := r.Header.Get(k); v != "" {
-			v, _ = strings.CutPrefix(v, "Bearer ")
+			if b, ok := bearer(v); ok {
+				v = b
+			}
 			return v, fromHeader
 		}
 	}
-	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && valid(v) {
+	if v, ok := bearer(r.Header.Get("Authorization")); ok && valid(v) {
 		return v, fromBearer
 	}
 	if _, pw, ok := r.BasicAuth(); ok && valid(pw) {
@@ -687,11 +689,18 @@ func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
 	return "", fromCookie
 }
 
+// bearer returns the token of a Bearer authorization; the scheme's name
+// is case-insensitive.
+func bearer(v string) (string, bool) {
+	scheme, tok, ok := strings.Cut(v, " ")
+	return tok, ok && strings.EqualFold(scheme, "Bearer")
+}
+
 // authToken reports whether any Authorization header holds a token valid
 // says is one, as a bearer token or basic-auth password.
 func authToken(r *http.Request, valid func(string) bool) bool {
 	for _, v := range r.Header.Values("Authorization") {
-		if b, ok := strings.CutPrefix(v, "Bearer "); ok && valid(b) {
+		if b, ok := bearer(v); ok && valid(b) {
 			return true
 		}
 		one := http.Request{Header: http.Header{"Authorization": {v}}}

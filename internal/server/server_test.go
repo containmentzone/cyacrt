@@ -134,9 +134,17 @@ func TestTokens(t *testing.T) {
 		t.Errorf("expired token counted: %+v", e)
 	}
 
-	// Unexposing drops the box's port tokens, and only those.
-	var p2 api.Token
+	// Exposing fewer ports drops the tokens of the others; unexposing
+	// drops the box's port tokens, and only those.
+	var p2, p3 api.Token
 	call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "api"}, &p2)
+	call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "web"}, &p3)
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}}, nil); code != 200 {
+		t.Fatalf("expose: %d", code)
+	}
+	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID, p3.ID}) {
+		t.Errorf("after dropping api: %v", got)
+	}
 	if code := call(t, h, "DELETE", "/v1/boxes/a/route", nil, nil); code != 200 {
 		t.Fatalf("unexpose: %d", code)
 	}

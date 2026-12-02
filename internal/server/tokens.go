@@ -135,17 +135,13 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
 	reply(w, struct{}{}, err)
 }
 
-// dropPortTokens deletes box's port tokens, which go with its route, as
-// they always have: exposing it again doesn't bring old links back. Its
-// box and tenant tokens stay.
-func (s *Server) dropPortTokens(box string) error {
-	toks, err := s.Tokens.List()
-	for _, t := range toks {
-		if err == nil && t.Box == box && t.Port != "" {
-			if err = s.Tokens.Delete(t.ID); err == nil {
-				slog.Info("deleted token", "id", t.ID, "scope", t.Scope.String())
-			}
-		}
+// dropPortTokens deletes box's tokens for ports other than keep. Port
+// tokens go with their port, as they always have: exposing it again
+// doesn't bring old links back. The box's box and tenant tokens stay.
+func (s *Server) dropPortTokens(box string, keep []string) error {
+	n, err := s.Tokens.DropPorts(box, keep)
+	if n > 0 {
+		slog.Info("deleted port tokens", "box", box, "count", n, "kept_ports", keep)
 	}
 	return err
 }

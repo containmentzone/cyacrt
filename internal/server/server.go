@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -321,6 +322,11 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
+	// Ports it no longer has lose their tokens first, so a failure here
+	// leaves the old route to try again with.
+	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(ports))); err != nil {
+		return nil, err
+	}
 	route := &proxy.Route{Ports: ports}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
@@ -359,11 +365,11 @@ func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
 			err = fmt.Errorf("%s is not exposed", name)
 		}
 	}
-	if err == nil {
-		err = proxy.SaveRoute(s.Routes, name, nil)
+	if err == nil { // tokens first, so a failure leaves the route to retry with
+		err = s.dropPortTokens(name, nil)
 	}
 	if err == nil {
-		err = s.dropPortTokens(name)
+		err = proxy.SaveRoute(s.Routes, name, nil)
 	}
 	if err == nil {
 		slog.Info("removed route", "box", name)

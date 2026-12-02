@@ -244,6 +244,8 @@ func TestTokenSources(t *testing.T) {
 		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
 		{"app basic and cookie", map[string]string{"Authorization": basic("app")}, true, 200, basic("app")},
 		{"another box's token and cookie", map[string]string{"Authorization": "Bearer cee"}, true, 200, ""},
+		{"another box's token, lower case, and cookie", map[string]string{"Authorization": "bearer cee"}, true, 200, ""},
+		{"own token, mixed case", map[string]string{"Authorization": "BeArEr tok"}, false, 200, ""},
 		{"app's and another box's token, and cookie", map[string]string{"Authorization": "Bearer app\nBearer cee"}, true, 200, ""},
 		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cee")}, true, 200, ""},
 		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},

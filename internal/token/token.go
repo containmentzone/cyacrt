@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -171,13 +172,29 @@ func (s *Store) List() ([]Token, error) {
 // ErrNotFound is what Expire and Delete return for an ID they don't know.
 var ErrNotFound = errors.New("no such token")
 
-// Expire makes token id stop working at at (now, if zero). It stays
-// listed until deleted.
+// Expire makes token id stop working at at (now, if zero), unless it
+// already expires sooner: expiring never extends a token. It stays listed
+// until deleted.
 func (s *Store) Expire(id int64, at time.Time) error {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	return one(s.db.Exec(`UPDATE tokens SET expires = ? WHERE id = ?`, at.Unix(), id))
+	return one(s.db.Exec(`UPDATE tokens SET expires = MIN(COALESCE(expires, ?1), ?1) WHERE id = ?2`, at.Unix(), id))
+}
+
+// DropPorts deletes box's port tokens for every port not in keep. Its box
+// and tenant tokens stay.
+func (s *Store) DropPorts(box string, keep []string) (int64, error) {
+	q := `DELETE FROM tokens WHERE box = ? AND port != '' AND port NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",") + `)`
+	args := []any{box}
+	for _, k := range keep {
+		args = append(args, k)
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Delete removes token id.
