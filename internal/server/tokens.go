@@ -67,21 +67,25 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	// Not while a route changes, which may drop port tokens.
+	v, err := s.makeToken(req)
+	reply(w, v, err)
+}
+
+// makeToken makes the token req asks for, under the route lock: not while
+// a route changes, which may drop port tokens. The reply is written after.
+func (s *Server) makeToken(req api.NewToken) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Routes first: a token made but not shown would be lost.
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	t, err := s.newToken(req)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
-	reply(w, s.apiToken(t, routes), nil)
+	return s.apiToken(t, routes), nil
 }
 
 func (s *Server) newToken(req api.NewToken) (token.Token, error) {
