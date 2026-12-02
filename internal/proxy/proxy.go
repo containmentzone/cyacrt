@@ -1,8 +1,9 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
 // `cyac expose` (see Hosts), and it carries that host's token; a browser
-// without one gets a page asking for it (see askToken). The root domain
-// itself gets a splash page.
+// without one gets a page asking for it (see askToken). A host exposed as
+// public takes no credentials at all. The root domain itself gets a
+// splash page.
 //
 // Every host sits under one root domain, so to a browser they are all the
 // same site: cookies can be scoped to the root, and SameSite does nothing
@@ -57,8 +58,11 @@ type Route struct {
 	Ports map[string]int `json:"ports,omitempty"`
 	// Tokens maps the same names to their bearer tokens, kept until
 	// regenerated (the route file is root's, 0600). A name without one
-	// isn't served.
+	// isn't served, unless it is public.
 	Tokens map[string]string `json:"tokens,omitempty"`
+	// Public names take no token: anyone may use them. (Not "public",
+	// which routes from before per-host tokens used for a bool.)
+	Public map[string]bool `json:"public_ports,omitempty"`
 }
 
 // Hosts returns the hosts box answers at under domain, with their ports:
@@ -77,11 +81,12 @@ func Host(name, box, domain string) string {
 }
 
 // Target is where an exposed host goes: a port on a box's own address,
-// and the hash of the host's token.
+// and the hash of the host's token, or Public for none.
 type Target struct {
 	Box       string
 	Addr      netip.AddrPort
 	TokenHash string
+	Public    bool
 }
 
 // Table is the daemon's list of exposed hosts, from the routes, the conf
@@ -123,14 +128,16 @@ func (t *Table) Reload() error {
 			continue
 		}
 		for pname, port := range r.Ports {
-			tok := r.Tokens[pname]
-			if tok == "" {
-				continue
+			tg := Target{Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
+			if !tg.Public {
+				tok := r.Tokens[pname]
+				if tok == "" {
+					continue
+				}
+				sum := sha256.Sum256([]byte(tok))
+				tg.TokenHash = hex.EncodeToString(sum[:])
 			}
-			sum := sha256.Sum256([]byte(tok))
-			hosts[Host(pname, name, t.Domain)] = Target{
-				Box: name, Addr: netip.AddrPortFrom(b.Address, uint16(port)), TokenHash: hex.EncodeToString(sum[:]),
-			}
+			hosts[Host(pname, name, t.Domain)] = tg
 		}
 	}
 	t.mu.Lock()
@@ -147,11 +154,12 @@ func (t *Table) Lookup(host string) (Target, bool) {
 	return tg, ok
 }
 
-// Exposed is what the proxy knows of an exposed host: its token hash,
-// and the port behind it, which keeps connections to an old port out of
-// the pool when it changes.
+// Exposed is what the proxy knows of an exposed host: its token hash or
+// whether it is public, and the port behind it, which keeps connections
+// to an old port out of the pool when it changes.
 type Exposed struct {
 	TokenHash string `json:"token_hash"`
+	Public    bool   `json:"public,omitempty"`
 	Port      uint16 `json:"port"`
 }
 
@@ -161,7 +169,7 @@ func (t *Table) exposed() map[string]Exposed {
 	defer t.mu.RUnlock()
 	m := make(map[string]Exposed, len(t.hosts))
 	for h, tg := range t.hosts {
-		m[h] = Exposed{TokenHash: tg.TokenHash, Port: tg.Addr.Port()}
+		m[h] = Exposed{TokenHash: tg.TokenHash, Public: tg.Public, Port: tg.Addr.Port()}
 	}
 	return m
 }
@@ -349,23 +357,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.URL.Path == loginPath {
-		s.login(w, r, h.TokenHash)
-		return
-	}
-
-	tok, fromHeader := tokenFrom(r)
-	if !validToken(h.TokenHash, tok) {
-		askToken(w, r, r.URL.RequestURI(), tok != "")
-		return
-	}
-	// Browsers add the cookie, and remembered basic auth, to requests from
-	// any host under the root, box or not; only this host's own pages may
-	// use them. A bearer token is never added for you.
-	bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !bearer && fromElsewhere(r) {
-		http.Error(w, "cross-origin request refused", http.StatusForbidden)
-		return
+	// A public host takes none of our credentials, so everything,
+	// Authorization included, is the box's.
+	fromHeader := false
+	if !h.Public {
+		if r.URL.Path == loginPath {
+			s.login(w, r, h.TokenHash)
+			return
+		}
+		var tok string
+		tok, fromHeader = tokenFrom(r)
+		if !validToken(h.TokenHash, tok) {
+			askToken(w, r, r.URL.RequestURI(), tok != "")
+			return
+		}
+		// Browsers add the cookie, and remembered basic auth, to requests
+		// from any host under the root, box or not; only this host's own
+		// pages may use them. A bearer token is never added for you.
+		bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !bearer && fromElsewhere(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
 	}
 
 	rp := &httputil.ReverseProxy{

@@ -144,6 +144,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if rt, ok := routes[name]; ok {
 			v.Route = &api.Route{Hosts: proxy.Hosts(name, s.Domain, rt)}
+			for n := range rt.Public {
+				v.Route.Public = append(v.Route.Public, proxy.Host(n, name, s.Domain))
+			}
 		}
 		out = append(out, v)
 	}
@@ -196,7 +199,8 @@ func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
 }
 
 // addRoute exposes the image's default ports and req's on top, replacing
-// any earlier route. Names it had before keep their tokens.
+// any earlier route. Names it had before keep their token, or stay
+// public; req.Public makes names public, and other new names get a token.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
@@ -228,23 +232,33 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	route := &proxy.Route{Ports: ports, Tokens: map[string]string{}}
+	for _, n := range req.Public {
+		if _, ok := ports[n]; !ok {
+			return nil, fmt.Errorf("can't make %q public: no such port", n)
+		}
+	}
+	old := routes[name]
+	route := &proxy.Route{Ports: ports, Tokens: map[string]string{}, Public: map[string]bool{}}
 	for n := range ports {
-		if tok := routes[name].Tokens[n]; tok != "" {
-			route.Tokens[n] = tok
-		} else {
+		switch {
+		case old.Public[n] || slices.Contains(req.Public, n):
+			route.Public[n] = true
+		case old.Tokens[n] != "":
+			route.Tokens[n] = old.Tokens[n]
+		default:
 			route.Tokens[n] = rand.Text()
 		}
 	}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
 	}
-	slog.Info("exposed route", "box", name, "ports", ports)
+	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(route.Public)))
 	return route, s.RoutesChanged()
 }
 
 // regen gives the named ports of an exposed box new tokens (all of
-// them if none are named), which logs out everyone using the old ones.
+// them if none are named), which logs out everyone using the old ones
+// and makes public ones private again.
 func (s *Server) regen(w http.ResponseWriter, r *http.Request) {
 	var req api.Regen
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -278,6 +292,7 @@ func (s *Server) regenTokens(name string, names []string) (*proxy.Route, error) 
 			return nil, fmt.Errorf("%s has no port named %q", name, n)
 		}
 		route.Tokens[n] = rand.Text()
+		delete(route.Public, n)
 	}
 	if err := proxy.SaveRoute(s.Routes, name, &route); err != nil {
 		return nil, err
@@ -293,7 +308,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	}
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for n, port := range r.Ports {
-		e.Hosts[proxy.Host(n, name, s.Domain)] = api.Host{Port: port, Token: r.Tokens[n]}
+		e.Hosts[proxy.Host(n, name, s.Domain)] = api.Host{Port: port, Token: r.Tokens[n], Public: r.Public[n]}
 	}
 	return e
 }

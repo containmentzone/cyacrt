@@ -54,13 +54,14 @@ const usage = `usage: cyac <command> [args]
   stop <name>
   shell [--root] <name> [cmd...] (default: bash -l, as the image's login user)
   console <name>                attach to the console; Ctrl-] or Enter ~ . detaches
-  expose <name> [<pname>=<port>...]
+  expose [--public <pname>]... <name> [<pname>=<port>...]
                                 serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
                                 on top of the image's cyac.nullvoid.space/expose.<pname>=<port>
                                 labels; prints each host's token, which
-                                stays the same until regen (or unexpose)
+                                stays the same until regen (or unexpose);
+                                --public: that port takes no token, anyone may use it
   regen <name> [<pname>...]     new tokens for those ports (default: all);
-                                the old ones stop working
+                                the old ones stop working, public ones are private again
   unexpose <name>
   reseed [--force] <name>       seed the box's disk again from its Image= if that
                                 now resolves to another image (a tag that moved),
@@ -217,7 +218,11 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			if r := b.Route; r != nil {
 				var hosts []string
 				for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
-					hosts = append(hosts, fmt.Sprintf("%s→:%d", h, r.Hosts[h]))
+					host := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
+					if slices.Contains(r.Public, h) {
+						host += "(public)"
+					}
+					hosts = append(hosts, host)
 				}
 				route = strings.Join(hosts, " ")
 			}
@@ -241,6 +246,11 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		return c.Console(parse(fs, args, 1)[0])
 
 	case "expose":
+		var public []string
+		fs.Func("public", "a port, by name, that takes no token: anyone may use it (repeatable)", func(n string) error {
+			public = append(public, n)
+			return nil
+		})
 		pos := positional(fs, args)
 		if len(pos) < 1 {
 			fmt.Fprint(os.Stderr, usage)
@@ -259,7 +269,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			ports[name] = port
 		}
 		var e api.Exposed
-		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports}, &e); err != nil {
+		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports, Public: public}, &e); err != nil {
 			return err
 		}
 		printExposed(e)
@@ -557,6 +567,10 @@ func positional(fs *flag.FlagSet, args []string) []string {
 func printExposed(e api.Exposed) {
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		fmt.Printf("https://%s → :%d\n", h, e.Hosts[h].Port)
+		if e.Hosts[h].Public {
+			fmt.Printf("  public:  no token, anyone may use it\n")
+			continue
+		}
 		fmt.Printf("  token:   %s\n", e.Hosts[h].Token)
 		fmt.Printf("  browser: https://%s/__cyac/login?token=%s\n", h, e.Hosts[h].Token)
 	}
