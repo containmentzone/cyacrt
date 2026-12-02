@@ -39,16 +39,17 @@ type Box struct {
 // State is what a box or service is doing, as its supervisor (the
 // `cyac run` its unit runs) last said. Phase is one of the phases below;
 // while it is Starting or Stopping, Op says what with, if anything takes
-// long enough to say. A workload no supervisor has spoken for is Stopped.
+// long enough to say. A workload no supervisor has spoken for is Stopped,
+// or Running if its runtime says so.
 //
 // A workload that failed to start, or whose cleanup failed, keeps the
-// Error until it next starts.
+// Error while it stops, until it next starts or the daemon restarts.
 type State struct {
 	Phase   string    `json:"phase"`
 	Op      string    `json:"op,omitempty"`
 	Runtime string    `json:"runtime,omitempty"` // once Running
 	Error   string    `json:"error,omitempty"`
-	Since   time.Time `json:"since"` // when Phase or Op last changed
+	Since   time.Time `json:"since,omitzero"` // when Phase or Op last changed
 }
 
 const (

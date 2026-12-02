@@ -171,24 +171,29 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, fmt.Errorf("no workload %s %s", kind, name))
 		return
 	}
-	s.SetState(kind, name, st)
+	s.setState(kind, name, st, true)
 	reply(w, struct{}{}, nil)
 }
 
-// SetState records st for kind/name, unless what it has is newer: a
-// report and the daemon's own question (see run.Runner.Supervised) can
-// cross. An Error stays until the workload starts again.
-func (s *Server) SetState(kind, name string, st api.State) {
+// Recovered takes a state the daemon asked a supervisor for when it
+// started (see run.Runner.Supervised). A report that arrived meanwhile is
+// newer, so it wins.
+func (s *Server) Recovered(kind, name string, st api.State) { s.setState(kind, name, st, false) }
+
+// setState records st for kind/name; a recovered one only if there is
+// none yet. An Error stays while the workload stops, until it starts
+// again.
+func (s *Server) setState(kind, name string, st api.State, reported bool) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	if s.states == nil {
 		s.states = map[string]api.State{}
 	}
-	old := s.states[kind+"/"+name]
-	if st.Since.Before(old.Since) {
+	old, ok := s.states[kind+"/"+name]
+	if ok && !reported {
 		return
 	}
-	if st.Error == "" && st.Phase != api.Starting {
+	if st.Error == "" && (st.Phase == api.Stopping || st.Phase == api.Stopped) {
 		st.Error = old.Error
 	}
 	if st.Phase != old.Phase {
@@ -197,13 +202,18 @@ func (s *Server) SetState(kind, name string, st api.State) {
 	s.states[kind+"/"+name] = st
 }
 
-// state is kind/name's last reported state; one no supervisor has spoken
-// for is stopped.
+// state is kind/name's last reported state. One no supervisor has spoken
+// for is stopped, unless its runtime says it runs: a workload started
+// before its supervisor could report.
 func (s *Server) state(kind, name string) api.State {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	if st, ok := s.states[kind+"/"+name]; ok {
+	st, ok := s.states[kind+"/"+name]
+	s.stateMu.Unlock()
+	if ok {
 		return st
+	}
+	if rt, _ := s.Run.Running(kind, name); rt != nil {
+		return api.State{Phase: api.Running, Runtime: rt.Name()}
 	}
 	return api.State{Phase: api.Stopped}
 }

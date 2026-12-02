@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/run"
@@ -66,18 +65,19 @@ func TestTokensPersist(t *testing.T) {
 // A stale report doesn't overwrite a newer one, and an error stays until
 // the next start.
 func TestSetState(t *testing.T) {
-	s := &Server{}
+	s := &Server{Run: &run.Runner{State: t.TempDir()}}
 	if st := s.state("cybox", "a"); st.Phase != api.Stopped {
 		t.Errorf("unreported: %+v", st)
 	}
-	t0 := time.Now()
-	s.SetState("cybox", "a", api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom", Since: t0})
-	s.SetState("cybox", "a", api.State{Phase: api.Running, Since: t0.Add(-time.Second)})
-	s.SetState("cybox", "a", api.State{Phase: api.Stopped, Since: t0.Add(time.Second)})
+	report := func(st api.State) { s.setState("cybox", "a", st, true) }
+	report(api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom"})
+	s.Recovered("cybox", "a", api.State{Phase: api.Running})
+	report(api.State{Phase: api.Stopped})
 	if st := s.state("cybox", "a"); st.Phase != api.Stopped || st.Error != "boom" {
 		t.Errorf("after stop: %+v", st)
 	}
-	s.SetState("cybox", "a", api.State{Phase: api.Starting, Since: t0.Add(2 * time.Second)})
+	// Starting was skipped: the next start's first report is Running.
+	report(api.State{Phase: api.Running})
 	if st := s.state("cybox", "a"); st.Error != "" {
 		t.Errorf("error outlived a start: %+v", st)
 	}

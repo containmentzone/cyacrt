@@ -47,17 +47,34 @@ func (r *Runner) supervise(kind, name string) *supervisor {
 
 // reporter sends the latest state after every change. A change made while
 // a report is on its way goes in the next one; states in between are
-// skipped. It stops once kick is closed and the last report is sent.
+// skipped. A report that fails is sent again every few seconds until one
+// gets through. It stops once kick is closed and the last report is sent,
+// or has failed once more.
 func (s *supervisor) reporter() {
 	defer close(s.done)
+	var retry <-chan time.Time
 	failing := false
-	for range s.kick {
+	for {
+		open := true
+		select {
+		case _, open = <-s.kick:
+		case <-retry:
+		}
+		if !open && !failing {
+			return
+		}
 		st := s.state()
 		err := s.report(s.kind, s.name, st)
 		if err != nil && !failing {
 			log.Printf("telling the daemon %s is %s: %v", s.name, st.Phase, err)
 		}
-		failing = err != nil
+		failing, retry = err != nil, nil
+		if !open {
+			return
+		}
+		if failing {
+			retry = time.After(2 * time.Second)
+		}
 	}
 }
 

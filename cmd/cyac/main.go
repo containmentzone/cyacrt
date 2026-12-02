@@ -143,7 +143,7 @@ func runUnit(args []string) error {
 		return errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
 	}
 	r := &run.Runner{Conf: conf.Dir, Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
-	c := client.New(env("CYAC_SOCKET", api.DefaultSocket))
+	c := client.New(env("CYAC_SOCKET", api.DefaultSocket)).WithTimeout(5 * time.Second)
 	r.Report = func(kind, name string, st api.State) error {
 		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
 	}
@@ -355,9 +355,11 @@ func daemon(socket string, args []string) error {
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
 	go func() { log.Fatal(hs.Serve(ln)) }()
 	// Supervisors report changes from now on; ask them where things stand.
-	if err := rn.Supervised(srv.SetState); err != nil {
-		slog.Error("asking supervisors", "err", err)
-	}
+	go func() {
+		if err := rn.Supervised(srv.Recovered); err != nil {
+			slog.Error("asking supervisors", "err", err)
+		}
+	}()
 
 	bl, err := listenUnix(*broker, *proxyGroup)
 	if err != nil {
