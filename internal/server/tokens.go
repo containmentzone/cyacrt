@@ -67,6 +67,9 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
+	// Not while a route changes, which may drop port tokens.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	// Routes first: a token made but not shown would be lost.
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {

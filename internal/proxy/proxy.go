@@ -693,7 +693,7 @@ func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
 // is case-insensitive.
 func bearer(v string) (string, bool) {
 	scheme, tok, ok := strings.Cut(v, " ")
-	return tok, ok && strings.EqualFold(scheme, "Bearer")
+	return strings.TrimSpace(tok), ok && strings.EqualFold(scheme, "Bearer")
 }
 
 // authToken reports whether any Authorization header holds a token valid
