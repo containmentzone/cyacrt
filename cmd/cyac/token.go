@@ -12,6 +12,7 @@ import (
 
 	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/client"
+	"github.com/containmentzone/cyacrt/internal/token"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
@@ -53,7 +54,7 @@ func tokenCmd(c *client.Client, sub string, args []string) error {
 		if *tenant == (len(pos) > 0) || len(pos) > 2 {
 			return errors.New("usage: cyac token create [--expires <in>] [--note <text>] (--tenant | <box> [<pname>])")
 		}
-		req := api.NewToken{Note: *note}
+		req := api.NewToken{Tenant: token.DefaultTenant, Note: *note}
 		if len(pos) > 0 {
 			req.Box = pos[0]
 		}

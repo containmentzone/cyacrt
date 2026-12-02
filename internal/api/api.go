@@ -113,8 +113,8 @@ type Token struct {
 	Hosts []string `json:"hosts"`
 }
 
-// NewToken makes a token. Tenant is the default tenant if empty, which
-// is the only one for now.
+// NewToken makes a token. A token for the whole tenant must name it; with
+// a Box, Tenant is the default tenant if empty, the only one for now.
 type NewToken struct {
 	Tenant  string    `json:"tenant,omitempty"`
 	Box     string    `json:"box,omitempty"`

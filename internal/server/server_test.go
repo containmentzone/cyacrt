@@ -76,7 +76,7 @@ func TestTokens(t *testing.T) {
 	var port, box, tenant api.Token
 	if call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "web", Expires: in}, &port) != 200 ||
 		call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Note: "phone"}, &box) != 200 ||
-		call(t, h, "POST", "/v1/tokens", api.NewToken{}, &tenant) != 200 {
+		call(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "default"}, &tenant) != 200 {
 		t.Fatal("create")
 	}
 	if port.Secret == "" || port.Login != "https://x.test/__cyac/login?to=web.a.x.test&token="+port.Secret ||
@@ -90,7 +90,7 @@ func TestTokens(t *testing.T) {
 		t.Errorf("tenant token %+v", tenant)
 	}
 	for _, bad := range []api.NewToken{
-		{Port: "web"}, {Box: "nope"}, {Box: "a", Port: "Not valid"}, {Tenant: "other"}, {Box: "a", Expires: time.Now().Add(-time.Hour)},
+		{}, {Port: "web"}, {Box: "nope"}, {Box: "a", Port: "Not valid"}, {Tenant: "other"}, {Box: "a", Expires: time.Now().Add(-time.Hour)},
 	} {
 		if call(t, h, "POST", "/v1/tokens", bad, nil) == 200 {
 			t.Errorf("made %+v", bad)

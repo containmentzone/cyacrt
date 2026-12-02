@@ -90,10 +90,12 @@ func (s *Server) makeToken(req api.NewToken) (any, error) {
 
 func (s *Server) newToken(req api.NewToken) (token.Token, error) {
 	sc := token.Scope{Tenant: req.Tenant, Box: req.Box, Port: req.Port}
-	if sc.Tenant == "" {
+	if sc.Tenant == "" && sc.Box != "" {
 		sc.Tenant = token.DefaultTenant
 	}
 	switch {
+	case sc.Tenant == "" && sc.Box == "":
+		return token.Token{}, errors.New("name a box, or the tenant for every box")
 	case sc.Tenant != token.DefaultTenant:
 		return token.Token{}, fmt.Errorf("no tenant %q; there is only %q for now", sc.Tenant, token.DefaultTenant)
 	case sc.Port != "" && sc.Box == "":
