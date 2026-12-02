@@ -299,14 +299,32 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
 	}
-	ports := map[string]int{}
+	user := map[string]int{}
+	maps.Copy(user, req.Ports)
+	var image map[string]int
 	if img := s.Run.Image(conf.KindBox, name); img != nil {
-		maps.Copy(ports, img.Expose)
+		image = img.Expose
 	}
-	maps.Copy(ports, req.Ports)
-	if len(ports) == 0 {
+	if len(image) == 0 && len(user) == 0 {
 		return nil, errors.New("no ports given, and the image exposes none")
 	}
+	route, err := s.route(name, image, user)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.saveRoute(name, route); err != nil {
+		return nil, err
+	}
+	slog.Info("exposed route", "box", name, "ports", route.Ports)
+	return route, s.RoutesChanged()
+}
+
+// route is box name's route: the image's expositions with the user's on
+// top.
+func (s *Server) route(name string, image, user map[string]int) (*proxy.Route, error) {
+	ports := map[string]int{}
+	maps.Copy(ports, image)
+	maps.Copy(ports, user)
 	for n, p := range ports {
 		if !conf.ValidName(n) {
 			return nil, fmt.Errorf("invalid port name %q", n)
@@ -322,17 +340,64 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
-	// Ports it no longer has lose their tokens first, so a failure here
-	// leaves the old route to try again with.
-	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(ports))); err != nil {
-		return nil, err
+	return &proxy.Route{Ports: ports, UserExpositions: user, ImageExpositions: image}, nil
+}
+
+// saveRoute replaces box name's route. Ports it no longer has lose their
+// tokens first, so a failure here leaves the old route to try again with.
+func (s *Server) saveRoute(name string, r *proxy.Route) error {
+	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(r.Ports))); err != nil {
+		return err
 	}
-	route := &proxy.Route{Ports: ports}
-	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
-		return nil, err
+	return proxy.SaveRoute(s.Routes, name, r)
+}
+
+// SyncRoutes brings every route's image expositions up to date with its
+// box's image, which changes when the box is reseeded from another one.
+// The user's stay on top. A route saved before the two were kept apart
+// counts the ports that differ from the image's as the user's.
+func (s *Server) SyncRoutes() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	routes, err := proxy.LoadRoutes(s.Routes)
+	if err != nil {
+		return err
 	}
-	slog.Info("exposed route", "box", name, "ports", ports)
-	return route, s.RoutesChanged()
+	changed := false
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		old := routes[name]
+		img := s.Run.Image(conf.KindBox, name)
+		if img == nil { // not seeded (yet): nothing to follow
+			continue
+		}
+		user := old.UserExpositions
+		if user == nil {
+			user = map[string]int{}
+			for n, p := range old.Ports {
+				if img.Expose[n] != p {
+					user[n] = p
+				}
+			}
+		} else if maps.Equal(old.ImageExpositions, img.Expose) {
+			continue
+		}
+		// An image that drops its last label leaves a route with no
+		// ports, which serves nothing until exposed again.
+		route, err := s.route(name, img.Expose, user)
+		if err != nil {
+			slog.Error("route can't follow the image", "box", name, "err", err)
+			continue
+		}
+		if err := s.saveRoute(name, route); err != nil {
+			return err
+		}
+		slog.Info("route follows the image", "box", name, "ports", route.Ports)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.RoutesChanged()
 }
 
 // exposed is what expose answers: every host, with how many live tokens

@@ -72,7 +72,9 @@ const usage = `usage: cyac <command> [args]
   token rm <id>
   reseed [--force] <name>       seed the box's disk again from its Image= if that
                                 now resolves to another image (a tag that moved),
-                                or always with --force; restarts it if it runs
+                                or always with --force; restarts it if it runs. Its route
+                                then follows the new image's expose labels, under the
+                                ports expose named
   version
 
   dns <gateway>                 run by cydns@<gateway>.service: the gateway's resolver
@@ -340,14 +342,6 @@ func daemon(socket string, args []string) error {
 	if err := table.Reload(); err != nil {
 		return err
 	}
-	// Boxes come and go with their units and their files; pick that up.
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			if err := table.Reload(); err != nil {
-				slog.Error("routes reload", "err", err)
-			}
-		}
-	}()
 	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
 
 	ln, err := listenUnix(socket, *group)
@@ -357,6 +351,18 @@ func daemon(socket string, args []string) error {
 	srv := &server.Server{
 		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
 	}
+	// Boxes come and go with their units and their files, and a reseed
+	// can change the ports their image exposes; pick that up.
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			if err := srv.SyncRoutes(); err != nil {
+				slog.Error("routes sync", "err", err)
+			}
+			if err := table.Reload(); err != nil {
+				slog.Error("routes reload", "err", err)
+			}
+		}
+	}()
 	slog.Info("API listening", "socket", socket)
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
 	go func() { log.Fatal(hs.Serve(ln)) }()

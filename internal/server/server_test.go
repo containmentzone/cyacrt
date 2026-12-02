@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/containmentzone/cyacrt/internal/api"
+	"github.com/containmentzone/cyacrt/internal/box"
+	"github.com/containmentzone/cyacrt/internal/proxy"
 	"github.com/containmentzone/cyacrt/internal/run"
 	"github.com/containmentzone/cyacrt/internal/token"
 )
@@ -172,5 +175,104 @@ func TestSetState(t *testing.T) {
 	report(api.State{Phase: api.Running})
 	if st := s.state("cybox", "a"); st.Error != "" {
 		t.Errorf("error outlived a start: %+v", st)
+	}
+}
+
+// seeded saves what seeding box a from an image exposing ports would.
+func seeded(t *testing.T, s *Server, ports map[string]int) {
+	t.Helper()
+	data, err := json.Marshal(box.Box{Name: "a", Defaults: box.Defaults{Expose: ports}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.Run.State, "disks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func savedRoute(t *testing.T, s *Server) proxy.Route {
+	t.Helper()
+	routes, err := proxy.LoadRoutes(s.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routes["a"]
+}
+
+// A reseed onto an image with other expose labels changes the route's
+// image expositions; the user's stay on top, and a port that goes loses
+// its tokens.
+func TestSyncRoutesFollowsImage(t *testing.T) {
+	s := testServer(t)
+	seeded(t, s, map[string]int{"pi": 8787, "web": 80})
+	if _, err := s.addRoute("a", api.Expose{Ports: map[string]int{"web": 3000, "api": 9000}}); err != nil {
+		t.Fatal(err)
+	}
+	var tok api.Token
+	if call(t, s.Handler(), "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "pi", Expires: time.Now().Add(time.Hour)}, &tok) != 200 {
+		t.Fatal("create")
+	}
+
+	seeded(t, s, map[string]int{"pi": 8790, "public": 8788, "web": 80})
+	if err := s.SyncRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := savedRoute(t, s).Ports, map[string]int{"pi": 8790, "public": 8788, "web": 3000, "api": 9000}; !maps.Equal(got, want) {
+		t.Errorf("ports %v, want %v", got, want)
+	}
+	if toks, _ := s.Tokens.List(); len(toks) != 1 {
+		t.Errorf("pi's token went with a port change: %v", toks)
+	}
+
+	seeded(t, s, map[string]int{"web": 80})
+	if err := s.SyncRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := savedRoute(t, s).Ports, map[string]int{"web": 3000, "api": 9000}; !maps.Equal(got, want) {
+		t.Errorf("after the image dropped labels: ports %v, want %v", got, want)
+	}
+	if toks, _ := s.Tokens.List(); len(toks) != 0 {
+		t.Errorf("dropped port kept its token: %v", toks)
+	}
+
+	if _, err := s.addRoute("a", api.Expose{}); err != nil {
+		t.Fatal(err)
+	}
+	seeded(t, s, nil)
+	if err := s.SyncRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	if r := savedRoute(t, s); len(r.Ports) != 0 {
+		t.Errorf("after the image dropped its last label: %+v", r)
+	}
+}
+
+// A route saved before user and image expositions were kept apart counts
+// the ports that differ from the image's as the user's.
+func TestSyncRoutesOldRoute(t *testing.T) {
+	s := testServer(t)
+	seeded(t, s, map[string]int{"pi": 8787, "public": 8788})
+	if err := os.MkdirAll(s.Routes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Routes, "a.json"), []byte(`{"ports":{"pi":8787,"api":9000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	r := savedRoute(t, s)
+	if want := map[string]int{"pi": 8787, "public": 8788, "api": 9000}; !maps.Equal(r.Ports, want) {
+		t.Errorf("ports %v, want %v", r.Ports, want)
+	}
+	if want := map[string]int{"api": 9000}; !maps.Equal(r.UserExpositions, want) {
+		t.Errorf("user expositions %v, want %v", r.UserExpositions, want)
+	}
+	if want := map[string]int{"pi": 8787, "public": 8788}; !maps.Equal(r.ImageExpositions, want) {
+		t.Errorf("image expositions %v, want %v", r.ImageExpositions, want)
 	}
 }
