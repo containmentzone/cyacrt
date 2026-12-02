@@ -16,13 +16,18 @@ import (
 	"github.com/containmentzone/cyacrt/internal/render"
 )
 
-// writeBoxInfo replaces /run/cyac/box.json in a box with $1. It needs
-// only a shell, so it works the same in every runtime, whatever the
-// box's init.
-const writeBoxInfo = `mkdir -p /run/cyac && printf '%s\n' "$1" >/run/cyac/box.json.new && mv -f /run/cyac/box.json.new /run/cyac/box.json`
+// writeBoxInfo replaces /run/cyac/box.json in a box with $1, unless it
+// holds that already. It needs only a shell, so it works the same in
+// every runtime, whatever the box's init.
+const writeBoxInfo = `[ "$(cat /run/cyac/box.json 2>/dev/null)" = "$1" ] || { mkdir -p /run/cyac && printf '%s\n' "$1" >/run/cyac/box.json.new && mv -f /run/cyac/box.json.new /run/cyac/box.json; }`
+
+// boxInfoRefresh is how often a box gets its info again though it didn't
+// change: a VM that reboots in place keeps running to the host but
+// starts with an empty /run.
+const boxInfoRefresh = time.Minute
 
 // SyncBoxInfo writes each running box's api.BoxInfo into it, where it
-// changed since the last write, so what runs in a box can find the hosts
+// changed since the last write or that was boxInfoRefresh ago, so what runs in a box can find the hosts
 // it answers at. The daemon calls it every few seconds, which also
 // catches boxes that just started, and after every route change.
 // A box that isn't up far enough to run a command yet gets it next time.
@@ -51,7 +56,8 @@ func (s *Server) SyncBoxInfo() {
 			continue
 		}
 		s.stateMu.Lock()
-		same := s.infos[name] == string(data)
+		last := s.infos[name]
+		same := last.data == string(data) && time.Since(last.at) < boxInfoRefresh
 		s.stateMu.Unlock()
 		if same {
 			continue
@@ -65,14 +71,22 @@ func (s *Server) SyncBoxInfo() {
 			continue
 		}
 		delete(s.infoErrs, name)
-		slog.Info("wrote box info", "box", name)
+		if last.data != string(data) {
+			slog.Info("wrote box info", "box", name)
+		}
 		s.stateMu.Lock()
 		if s.infos == nil {
-			s.infos = map[string]string{}
+			s.infos = map[string]boxInfoWrite{}
 		}
-		s.infos[name] = string(data)
+		s.infos[name] = boxInfoWrite{string(data), time.Now()}
 		s.stateMu.Unlock()
 	}
+}
+
+// boxInfoWrite is what SyncBoxInfo last wrote into a box, and when.
+type boxInfoWrite struct {
+	data string
+	at   time.Time
 }
 
 // boxInfo is what box name learns about itself, with r its route.

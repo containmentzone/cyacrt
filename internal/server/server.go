@@ -59,7 +59,7 @@ type Server struct {
 	states  map[string]api.State // by kind/name, as supervisors report them
 	// infos is the BoxInfo last written into each running box, by name
 	// (see SyncBoxInfo); a box that starts or stops loses its entry.
-	infos map[string]string
+	infos map[string]boxInfoWrite
 }
 
 func (s *Server) Handler() http.Handler {

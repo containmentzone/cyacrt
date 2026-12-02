@@ -250,8 +250,9 @@ apps for the hosts they answer at:
 ```
 
 The daemon writes it with `sh` through the same path as `cyac shell`, once
-a box runs and within a few seconds of `expose` or `unexpose`, so it
-follows changes without a restart. It holds no tokens. `ports` is empty
+a box runs, within a few seconds of `expose` or `unexpose`, and again
+every minute (a VM that reboots in place starts with an empty `/run`), so
+it follows changes without a restart. It holds no tokens. `ports` is empty
 until the box is exposed.
 
 **Tokens.** Every request needs a token that covers its host, in
