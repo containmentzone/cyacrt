@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/run"
@@ -59,5 +60,25 @@ func TestTokensPersist(t *testing.T) {
 	}
 	if got := tokens(map[string]int{"web": 80, "api": 3000}); got["api"] == first["api"] {
 		t.Error("a port that came back got its old token back")
+	}
+}
+
+// A stale report doesn't overwrite a newer one, and an error stays until
+// the next start.
+func TestSetState(t *testing.T) {
+	s := &Server{}
+	if st := s.state("cybox", "a"); st.Phase != api.Stopped {
+		t.Errorf("unreported: %+v", st)
+	}
+	t0 := time.Now()
+	s.SetState("cybox", "a", api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom", Since: t0})
+	s.SetState("cybox", "a", api.State{Phase: api.Running, Since: t0.Add(-time.Second)})
+	s.SetState("cybox", "a", api.State{Phase: api.Stopped, Since: t0.Add(time.Second)})
+	if st := s.state("cybox", "a"); st.Phase != api.Stopped || st.Error != "boom" {
+		t.Errorf("after stop: %+v", st)
+	}
+	s.SetState("cybox", "a", api.State{Phase: api.Starting, Since: t0.Add(2 * time.Second)})
+	if st := s.state("cybox", "a"); st.Error != "" {
+		t.Errorf("error outlived a start: %+v", st)
 	}
 }

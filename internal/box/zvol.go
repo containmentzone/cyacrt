@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/sh"
 )
 
@@ -75,13 +76,15 @@ func (s Store) Destroy(name string) error {
 // Grow raises name's zvol to size bytes. It never shrinks one, which would
 // cut off the end of its filesystem. The filesystem grows separately: a VM
 // grows its own, and runc grows a container's on start.
-func (s Store) Grow(name string, size int64) error { return grow(s.volume(name), size) }
+func (s Store) Grow(name string, size int64) error { return grow(s.volume(name), size, s.op) }
 
-func grow(vol string, size int64) error {
+// grow raises vol to size bytes, telling op first if it has to.
+func grow(vol string, size int64, op func(string)) error {
 	cur, err := volsize(vol)
 	if err != nil || size <= cur {
 		return err
 	}
+	op(api.OpResizing)
 	return sh.Run("zfs", "set", "volsize="+strconv.FormatInt(size, 10), vol)
 }
 

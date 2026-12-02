@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/containmentzone/cyacrt/internal/agent"
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/sh"
 )
 
@@ -64,6 +65,7 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 	if !s.Exists(b.Name + ".data") {
 		// Made as <name>.data.new and renamed once it has a filesystem,
 		// so a start that dies halfway leaves no unformatted data disk.
+		s.op(api.OpVolumes)
 		progress("making the data disk " + data)
 		if err := s.Destroy(b.Name + ".data.new"); err != nil {
 			return false, err
@@ -79,7 +81,7 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 		if err := rename(next, data); err != nil {
 			return false, err
 		}
-	} else if err := growData(data, sizeBytes); err != nil {
+	} else if err := growData(data, sizeBytes, s.op); err != nil {
 		return false, err
 	}
 	var fresh []string
@@ -91,6 +93,7 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 	if len(fresh) == 0 {
 		return false, nil
 	}
+	s.op(api.OpVolumes)
 	// The data disk first, then the roots to fill from, in order.
 	ms := []mount{{device(data), "rw"}}
 	if b.FillFrom != "" && s.Exists(b.FillFrom) {
@@ -114,8 +117,8 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 // is smaller. The box isn't running, so the host resizes it offline,
 // which wants a fresh fsck first. The filesystem is grown whenever it is
 // smaller than the zvol, so a resize that failed is retried.
-func growData(data string, sizeBytes int64) error {
-	if err := grow(data, sizeBytes); err != nil {
+func growData(data string, sizeBytes int64, op func(string)) error {
+	if err := grow(data, sizeBytes, op); err != nil {
 		return err
 	}
 	vol, err := volsize(data)
@@ -126,6 +129,7 @@ func growData(data string, sizeBytes int64) error {
 	if err != nil || fs >= vol {
 		return err
 	}
+	op(api.OpResizing)
 	if out, err := exec.Command("e2fsck", "-fp", device(data)).CombinedOutput(); err != nil {
 		return fmt.Errorf("e2fsck %s: %v: %s", data, err, out)
 	}

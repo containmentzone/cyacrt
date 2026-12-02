@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 
 	"github.com/containmentzone/cyacrt/internal/agent"
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/sh"
 )
 
@@ -66,6 +67,7 @@ func exposes(labels map[string]string) (map[string]int, error) {
 // consulted. progress gets a line per step and, while unpacking, every
 // few seconds.
 func (s Store) Seed(b *Box, sizeBytes int64, progress func(string)) error {
+	s.op(api.OpSeeding)
 	return s.seed(b, s.volume(b.Name), sizeBytes, progress)
 }
 
@@ -101,7 +103,7 @@ func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) 
 		if err := cloneVolume(s.Images.snapshot(id), vol); err != nil {
 			return err
 		}
-		if err := grow(vol, sizeBytes); err != nil {
+		if err := grow(vol, sizeBytes, func(string) {}); err != nil {
 			return err
 		}
 	} else {

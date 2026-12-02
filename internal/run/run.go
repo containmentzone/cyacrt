@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/conf"
 	"github.com/containmentzone/cyacrt/internal/dns"
 	"github.com/containmentzone/cyacrt/internal/driver"
@@ -62,14 +63,36 @@ type Runner struct {
 	State    string
 	Dataset  string
 	Runtimes []driver.Runtime
+	// Report tells the daemon what a box or service is doing (see
+	// supervisor); nil tells no one.
+	Report func(kind, name string, st api.State) error
 }
 
 // Start brings kind/name up. It first clears whatever an earlier run left
 // behind, so a start after a crash doesn't trip over its own objects, and
 // it undoes a half-finished Up before returning its error. A gateway or
 // network is done once its plan ran; a box or service runs in the
-// foreground until it exits or ctx ends.
+// foreground until it exits or ctx ends, and is supervised meanwhile.
 func (r *Runner) Start(ctx context.Context, kind, name string) error {
+	if !isWorkload(kind) {
+		return r.start(ctx, kind, name, nil)
+	}
+	if !conf.ValidName(name) {
+		return fmt.Errorf("invalid name %q", name)
+	}
+	sup := r.supervise(kind, name)
+	defer sup.close()
+	sup.set(api.Starting, "")
+	err := sup.serve(r.socket(kind, name))
+	if err == nil {
+		err = r.start(ctx, kind, name, sup)
+	}
+	sup.fail(err)
+	sup.set(api.Stopping, api.OpCleanup) // ExecStopPost's turn
+	return err
+}
+
+func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) error {
 	c, probs, err := conf.Load(r.Conf)
 	if err != nil {
 		return err
@@ -106,11 +129,11 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 		}
 	case conf.KindBox:
 		if b := c.Boxes[name]; b != nil {
-			return r.box(ctx, c, b)
+			return r.box(ctx, c, b, sup)
 		}
 	case conf.KindService:
 		if s := c.Services[name]; s != nil {
-			return r.service(ctx, c, s)
+			return r.service(ctx, c, s, sup)
 		}
 	default:
 		return fmt.Errorf("unknown kind %q", kind)
@@ -143,6 +166,21 @@ func (r *Runner) up(kind, name string, p render.Plan) error {
 		}
 	}
 	return nil
+}
+
+// StopUnit is a unit's ExecStop or ExecStopPost: Stop, reported to the
+// daemon for a box or service.
+func (r *Runner) StopUnit(kind, name string) error {
+	if !isWorkload(kind) {
+		return r.Stop(kind, name)
+	}
+	sup := r.supervise(kind, name)
+	defer sup.close()
+	sup.set(api.Stopping, api.OpCleanup)
+	err := r.Stop(kind, name)
+	sup.fail(err)
+	sup.set(api.Stopped, "")
+	return err
 }
 
 // Stop runs the Down steps Start recorded, all of them whatever fails, and

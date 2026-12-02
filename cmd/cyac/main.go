@@ -143,6 +143,10 @@ func runUnit(args []string) error {
 		return errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
 	}
 	r := &run.Runner{Conf: conf.Dir, Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
+	c := client.New(env("CYAC_SOCKET", api.DefaultSocket))
+	r.Report = func(kind, name string, st api.State) error {
+		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
+	}
 	if args[0] == "start" {
 		// systemd stops a box or service with SIGTERM; Start then stops
 		// the workload cleanly and returns.
@@ -150,7 +154,7 @@ func runUnit(args []string) error {
 		defer stop()
 		return r.Start(ctx, args[1], args[2])
 	}
-	return r.Stop(args[1], args[2])
+	return r.StopUnit(args[1], args[2])
 }
 
 // serveDNS is cydns@<gateway>.service: the gateway's resolver, on port 53
@@ -211,7 +215,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tNETWORK\tIP\tSTATUS\tIMAGE\tROUTE")
+		fmt.Fprintln(w, "NAME\tNETWORK\tIP\tSTATE\tIMAGE\tROUTE")
 		for _, b := range boxes {
 			route := ""
 			if r := b.Route; r != nil {
@@ -221,9 +225,17 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 				}
 				route = strings.Join(hosts, " ")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Name, b.Network, b.IP, b.Status, b.Image, route)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Name, b.Network, b.IP, describe(b.State), b.Image, route)
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		for _, b := range boxes {
+			if b.State.Error != "" {
+				fmt.Printf("\n%s: %s\n", b.Name, b.State.Error)
+			}
+		}
+		return nil
 
 	case "shell":
 		root := fs.Bool("root", false, "run as root instead of the image's login user")
@@ -330,7 +342,7 @@ func daemon(socket string, args []string) error {
 			}
 		}
 	}()
-	rn := &run.Runner{State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
+	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
 
 	ln, err := listenUnix(socket, *group)
 	if err != nil {
@@ -340,7 +352,12 @@ func daemon(socket string, args []string) error {
 		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Run: rn,
 	}
 	slog.Info("API listening", "socket", socket)
-	go func() { log.Fatal(http.Serve(ln, srv.Handler())) }()
+	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
+	go func() { log.Fatal(hs.Serve(ln)) }()
+	// Supervisors report changes from now on; ask them where things stand.
+	if err := rn.Supervised(srv.SetState); err != nil {
+		slog.Error("asking supervisors", "err", err)
+	}
 
 	bl, err := listenUnix(*broker, *proxyGroup)
 	if err != nil {
@@ -552,6 +569,21 @@ func positional(fs *flag.FlagSet, args []string) []string {
 		args = fs.Args()[1:]
 	}
 	return pos
+}
+
+// describe is a state in a few words: "running (runc)", "starting:
+// reseeding", "stopped (failed)".
+func describe(st api.State) string {
+	s := st.Phase
+	switch {
+	case st.Op != "":
+		s += ": " + st.Op
+	case st.Phase == api.Running && st.Runtime != "":
+		s += " (" + st.Runtime + ")"
+	case st.Phase == api.Stopped && st.Error != "":
+		s += " (failed)"
+	}
+	return s
 }
 
 func printExposed(e api.Exposed) {

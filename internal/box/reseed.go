@@ -15,6 +15,7 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
+	"github.com/containmentzone/cyacrt/internal/api"
 	"github.com/containmentzone/cyacrt/internal/sh"
 )
 
@@ -28,6 +29,7 @@ func (s Store) Reseed(b *Box, sizeBytes int64, progress func(string)) error {
 	if err := s.Recover(b.Name); err != nil {
 		return err
 	}
+	s.op(api.OpReseeding)
 	next, prev := b.Name+".new", b.Name+".prev"
 	if err := s.seed(b, s.volume(next), sizeBytes, progress); err != nil {
 		s.Destroy(next)
