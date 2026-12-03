@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -37,9 +38,14 @@ type Runtime struct {
 
 var _ driver.Runtime = Runtime{}
 
-func (r Runtime) Name() string             { return r.bin() }
-func (Runtime) LinkKind() driver.LinkKind  { return driver.Netns }
-func containerID(m *driver.Machine) string { return "cyac-" + m.Name }
+func (r Runtime) Name() string            { return r.bin() }
+func (Runtime) LinkKind() driver.LinkKind { return driver.Netns }
+
+// containerID ends in a suffix rather than starting with a prefix:
+// runsc resolves an ID by prefix, so "cyac-x" would also name
+// "cyac-x-y", and every command on x fails as ambiguous once x-y exists.
+// Names never hold a dot, so no ID is a prefix of another.
+func containerID(m *driver.Machine) string { return m.Name + ".cyac" }
 func rootfs(m *driver.Machine) string      { return filepath.Join(m.RunDir, "rootfs") }
 func initConfig(m *driver.Machine) string  { return filepath.Join(m.RunDir, "init.json") }
 func dataDir(m *driver.Machine) string     { return filepath.Join(m.RunDir, "data") }
@@ -146,18 +152,48 @@ func (r Runtime) Stop(m *driver.Machine) error {
 	return r.run("kill", containerID(m), "KILL")
 }
 
+// Running is false only once the runtime lists the container as
+// something other than running, or not at all. If the runtime can't say,
+// it counts as running: the supervisor must not walk away from a
+// container it can no longer see.
 func (r Runtime) Running(m *driver.Machine) bool {
-	argv := r.cmd("state", containerID(m))
+	st, err := r.state(m)
+	if err != nil {
+		log.Printf("%s: %v; taking it as still running", m.Name, err)
+		return true
+	}
+	return st == specs.StateRunning
+}
+
+// state is the container's status as the runtime lists it, or "" if it
+// isn't listed. It reads list rather than state, which matches IDs
+// exactly where runsc's state takes any unique prefix.
+func (r Runtime) state(m *driver.Machine) (specs.ContainerState, error) {
+	argv := r.cmd("list", "--format", "json")
 	out, err := exec.Command(argv[0], argv[1:]...).Output()
 	if err != nil {
-		return false
+		return "", fmt.Errorf("%s list: %w", r.bin(), err)
 	}
-	var st specs.State
-	return json.Unmarshal(out, &st) == nil && st.Status == specs.StateRunning
+	var list []specs.State // runc's own fields are a superset
+	if err := json.Unmarshal(out, &list); err != nil {
+		return "", fmt.Errorf("%s list: %w", r.bin(), err)
+	}
+	for _, c := range list {
+		if c.ID == containerID(m) {
+			return c.Status, nil
+		}
+	}
+	return "", nil
 }
 
 func (r Runtime) Cleanup(m *driver.Machine) {
-	r.run("delete", "--force", containerID(m))
+	err := r.run("delete", "--force", containerID(m))
+	// Delete fails for a container that was never there; only one it
+	// leaves behind matters. Its netns keeps its legs, so the next start
+	// would fail on them with nothing in the log to say why.
+	if st, _ := r.state(m); st != "" {
+		log.Printf("%s: %s is still there (%s) after %v", m.Name, containerID(m), st, err)
+	}
 	sh.Run("umount", rootfs(m))
 	sh.Run("umount", dataDir(m))
 }
