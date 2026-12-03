@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -37,12 +38,21 @@ type Runtime struct {
 
 var _ driver.Runtime = Runtime{}
 
-func (r Runtime) Name() string             { return r.bin() }
-func (Runtime) LinkKind() driver.LinkKind  { return driver.Netns }
-func containerID(m *driver.Machine) string { return "cyac-" + m.Name }
-func rootfs(m *driver.Machine) string      { return filepath.Join(m.RunDir, "rootfs") }
-func initConfig(m *driver.Machine) string  { return filepath.Join(m.RunDir, "init.json") }
-func dataDir(m *driver.Machine) string     { return filepath.Join(m.RunDir, "data") }
+func (r Runtime) Name() string            { return r.bin() }
+func (Runtime) LinkKind() driver.LinkKind { return driver.Netns }
+
+// containerID ends in a suffix rather than starting with a prefix:
+// runsc resolves an ID by prefix, so "cyac-x" would also name
+// "cyac-x-y", and every command on x fails as ambiguous once x-y exists.
+// Names never hold a dot, so no ID is a prefix of another.
+func containerID(m *driver.Machine) string { return m.Name + ".cyac" }
+
+// legacyID is what containers started before containerID changed are
+// called. They keep it until they stop, so find still looks for it.
+func legacyID(m *driver.Machine) string   { return "cyac-" + m.Name }
+func rootfs(m *driver.Machine) string     { return filepath.Join(m.RunDir, "rootfs") }
+func initConfig(m *driver.Machine) string { return filepath.Join(m.RunDir, "init.json") }
+func dataDir(m *driver.Machine) string    { return filepath.Join(m.RunDir, "data") }
 
 // bin is the OCI runtime's binary, which is also this runtime's name.
 func (r Runtime) bin() string {
@@ -134,7 +144,11 @@ func (r Runtime) Start(m *driver.Machine) error {
 func (r Runtime) Stop(m *driver.Machine) error {
 	// SIGRTMIN+3 (37 on Linux) asks systemd (or cyac-init) for a clean
 	// halt; runc only takes it by number.
-	if err := r.run("kill", containerID(m), "37"); err != nil {
+	id, _, err := r.find(m)
+	if err != nil {
+		return err
+	}
+	if err := r.run("kill", id, "37"); err != nil {
 		return err
 	}
 	for range 60 {
@@ -143,21 +157,60 @@ func (r Runtime) Stop(m *driver.Machine) error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return r.run("kill", containerID(m), "KILL")
+	return r.run("kill", id, "KILL")
 }
 
+// Running is false only once the runtime lists the container as
+// something other than running, or not at all. If the runtime can't say,
+// it counts as running: the supervisor must not walk away from a
+// container it can no longer see.
 func (r Runtime) Running(m *driver.Machine) bool {
-	argv := r.cmd("state", containerID(m))
+	_, st, err := r.find(m)
+	if err != nil {
+		log.Printf("%s: %v; taking it as still running", m.Name, err)
+		return true
+	}
+	return st == specs.StateRunning
+}
+
+// find is the container's ID and status as the runtime lists it: under
+// containerID, or else under legacyID. A container that isn't listed has
+// status "" and containerID. It reads list rather than state, which
+// matches IDs exactly where runsc's state takes any unique prefix.
+func (r Runtime) find(m *driver.Machine) (string, specs.ContainerState, error) {
+	argv := r.cmd("list", "--format", "json")
 	out, err := exec.Command(argv[0], argv[1:]...).Output()
 	if err != nil {
-		return false
+		return containerID(m), "", fmt.Errorf("%s list: %w", r.bin(), err)
 	}
-	var st specs.State
-	return json.Unmarshal(out, &st) == nil && st.Status == specs.StateRunning
+	var list []specs.State // runc's own fields are a superset
+	if err := json.Unmarshal(out, &list); err != nil {
+		return containerID(m), "", fmt.Errorf("%s list: %w", r.bin(), err)
+	}
+	for _, id := range []string{containerID(m), legacyID(m)} {
+		for _, c := range list {
+			if c.ID == id {
+				return id, c.Status, nil
+			}
+		}
+	}
+	return containerID(m), "", nil
 }
 
 func (r Runtime) Cleanup(m *driver.Machine) {
-	r.run("delete", "--force", containerID(m))
+	// Without the list, only the new ID is safe to delete blind: runsc
+	// could resolve a legacy one that isn't there to another container
+	// by prefix. A legacy container left behind is logged below.
+	id, _, _ := r.find(m)
+	err := r.run("delete", "--force", id)
+	// Delete fails for a container that was never there; only one it
+	// leaves behind matters. Its netns keeps its legs, so the next start
+	// would fail on them with nothing in the log to say why.
+	if id, st, ferr := r.find(m); st != "" {
+		log.Printf("%s: %s is still there (%s) after %v", m.Name, id, st, err)
+	} else if ferr != nil {
+		log.Printf("%s: can't confirm %s or %s is gone: %v", m.Name, containerID(m), legacyID(m), ferr)
+	}
 	sh.Run("umount", rootfs(m))
 	sh.Run("umount", dataDir(m))
 }
@@ -174,9 +227,11 @@ func (r Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) 
 
 func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	// runsc has no -t: it gives the process a pty when its stdio is one.
-	argv := r.cmd("exec", "-t", containerID(m))
+	// Without the list, exec on the new ID fails, which is all it can do.
+	id, _, _ := r.find(m)
+	argv := r.cmd("exec", "-t", id)
 	if r.GVisor {
-		argv = r.cmd("exec", containerID(m))
+		argv = r.cmd("exec", id)
 	}
 	return exec.Command(argv[0], append(argv[1:], args...)...), nil
 }

@@ -43,8 +43,8 @@ func TestGVisorCommands(t *testing.T) {
 		rt   Runtime
 		want string
 	}{
-		{Runtime{}, "runc exec -t cyac-svc sh"},
-		{Runtime{GVisor: true}, "runsc --overlay2=none exec cyac-svc sh"},
+		{Runtime{}, "runc exec -t svc.cyac sh"},
+		{Runtime{GVisor: true}, "runsc --overlay2=none exec svc.cyac sh"},
 	} {
 		cmd, err := tc.rt.Command(m, []string{"sh"})
 		if err != nil {
@@ -80,5 +80,14 @@ func TestCheckVolumes(t *testing.T) {
 	}
 	if err := checkVolumes(data, []string{"/home", "/srv"}); err == nil {
 		t.Error("took a symlink on the data disk")
+	}
+}
+
+// runsc takes any unique prefix of an ID, so no ID may be a prefix of
+// another's.
+func TestContainerIDNotPrefix(t *testing.T) {
+	x, xy := containerID(&driver.Machine{Name: "x"}), containerID(&driver.Machine{Name: "x-y"})
+	if strings.HasPrefix(xy, x) {
+		t.Errorf("%q is a prefix of %q", x, xy)
 	}
 }
