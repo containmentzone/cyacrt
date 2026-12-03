@@ -71,9 +71,19 @@ up:
   ip -n cygw-vpn link set lo up
   ip netns exec cygw-vpn sysctl -q -w net.ipv4.ip_forward=1
   ip link add cywg1 type wireguard
+  wg setconf cywg1 /dev/stdin
+    <<<
+    [Interface]
+    PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+    [Peer]
+    PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+    AllowedIPs = 0.0.0.0/0, ::/0
+    Endpoint = 198.51.100.7:51820
+    PersistentKeepalive = 25
+    >>>
+  ip link set cywg1 mtu 1380
   ip link set cywg1 netns cygw-vpn
   ip -n cygw-vpn link set cywg1 name wg0
-  ip netns exec cygw-vpn wg setconf wg0 /run/keys/wg0.conf
   ip -n cygw-vpn addr add 10.64.0.2/32 dev wg0
   ip -n cygw-vpn link set wg0 up
   ip -n cygw-vpn route add default dev wg0

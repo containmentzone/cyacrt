@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,13 +53,31 @@ func load(t *testing.T) *conf.Config {
 	return c
 }
 
+// tunnel is a gateway's tunnel: testdata/vpn.conf for every wireguard
+// gateway, as run reads it from the gateway's Config=.
+func tunnel(t *testing.T, g *conf.Gateway) *Tunnel {
+	t.Helper()
+	if g.Kind != "wireguard" {
+		return nil
+	}
+	data, err := os.ReadFile("testdata/vpn.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun, err := ParseWGQuick(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tun
+}
+
 // TestPlans renders every object in testdata/conf and compares the
 // result with testdata/plans.golden, which is meant to be read in review.
 func TestPlans(t *testing.T) {
 	c := load(t)
 	var b strings.Builder
 	for _, name := range conf.Sorted(c.Gateways) {
-		dump(&b, "cygateway "+name, Gateway(c, c.Gateways[name]))
+		dump(&b, "cygateway "+name, Gateway(c, c.Gateways[name], tunnel(t, c.Gateways[name])))
 	}
 	for _, name := range conf.Sorted(c.Networks) {
 		dump(&b, "cynetwork "+name, Network(c, c.Networks[name]))
@@ -115,7 +134,7 @@ func TestNftSyntax(t *testing.T) {
 	c := load(t)
 	var plans []Plan
 	for _, g := range c.Gateways {
-		plans = append(plans, Gateway(c, g))
+		plans = append(plans, Gateway(c, g, tunnel(t, g)))
 	}
 	for _, n := range c.Networks {
 		plans = append(plans, Network(c, n))
@@ -128,7 +147,7 @@ func TestNftSyntax(t *testing.T) {
 	}
 	for _, p := range plans {
 		for _, s := range p.Up {
-			if s.Stdin == "" {
+			if s.Stdin == "" || !slices.Contains(s.Args, "nft") {
 				continue
 			}
 			if out, err := nft(s.Stdin); err != nil {

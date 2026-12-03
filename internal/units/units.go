@@ -133,7 +133,13 @@ func oneshot(u *unit, p Paths, kind, name string) string {
 func gateway(g *conf.Gateway, p Paths) string {
 	u := header(conf.KindGateway, g.Name, p, "cyac gateway "+g.Name+" ("+g.Kind+")")
 	u.set("Wants", "cydns@"+g.Name+".service")
-	return oneshot(u, p, conf.KindGateway, g.Name)
+	oneshot(u, p, conf.KindGateway, g.Name)
+	if g.Kind == "wireguard" {
+		// The wg-quick file holds the private key: systemd hands it to
+		// the start, which reads it there, so it never lands in a unit.
+		u.set("LoadCredential", render.TunnelCredential+":"+g.Config)
+	}
+	return u.b.String()
 }
 
 func network(n *conf.Network, p Paths) string {
