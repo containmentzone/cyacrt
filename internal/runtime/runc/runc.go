@@ -198,22 +198,18 @@ func (r Runtime) find(m *driver.Machine) (string, specs.ContainerState, error) {
 }
 
 func (r Runtime) Cleanup(m *driver.Machine) {
-	// Without the list, both IDs it could be under get deleted.
-	ids := []string{containerID(m), legacyID(m)}
-	if id, _, err := r.find(m); err == nil {
-		ids = []string{id}
-	}
-	var err error
-	for _, id := range ids {
-		err = r.run("delete", "--force", id)
-	}
+	// Without the list, only the new ID is safe to delete blind: runsc
+	// could resolve a legacy one that isn't there to another container
+	// by prefix. A legacy container left behind is logged below.
+	id, _, _ := r.find(m)
+	err := r.run("delete", "--force", id)
 	// Delete fails for a container that was never there; only one it
 	// leaves behind matters. Its netns keeps its legs, so the next start
 	// would fail on them with nothing in the log to say why.
 	if id, st, ferr := r.find(m); st != "" {
 		log.Printf("%s: %s is still there (%s) after %v", m.Name, id, st, err)
 	} else if ferr != nil {
-		log.Printf("%s: can't confirm it was deleted: %v", m.Name, ferr)
+		log.Printf("%s: can't confirm %s or %s is gone: %v", m.Name, containerID(m), legacyID(m), ferr)
 	}
 	sh.Run("umount", rootfs(m))
 	sh.Run("umount", dataDir(m))
