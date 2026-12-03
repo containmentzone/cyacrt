@@ -144,7 +144,10 @@ func (r Runtime) Start(m *driver.Machine) error {
 func (r Runtime) Stop(m *driver.Machine) error {
 	// SIGRTMIN+3 (37 on Linux) asks systemd (or cyac-init) for a clean
 	// halt; runc only takes it by number.
-	id, _, _ := r.find(m)
+	id, _, err := r.find(m)
+	if err != nil {
+		return err
+	}
 	if err := r.run("kill", id, "37"); err != nil {
 		return err
 	}
@@ -195,13 +198,22 @@ func (r Runtime) find(m *driver.Machine) (string, specs.ContainerState, error) {
 }
 
 func (r Runtime) Cleanup(m *driver.Machine) {
-	id, _, _ := r.find(m)
-	err := r.run("delete", "--force", id)
+	// Without the list, both IDs it could be under get deleted.
+	ids := []string{containerID(m), legacyID(m)}
+	if id, _, err := r.find(m); err == nil {
+		ids = []string{id}
+	}
+	var err error
+	for _, id := range ids {
+		err = r.run("delete", "--force", id)
+	}
 	// Delete fails for a container that was never there; only one it
 	// leaves behind matters. Its netns keeps its legs, so the next start
 	// would fail on them with nothing in the log to say why.
-	if id, st, _ := r.find(m); st != "" {
+	if id, st, ferr := r.find(m); st != "" {
 		log.Printf("%s: %s is still there (%s) after %v", m.Name, id, st, err)
+	} else if ferr != nil {
+		log.Printf("%s: can't confirm it was deleted: %v", m.Name, ferr)
 	}
 	sh.Run("umount", rootfs(m))
 	sh.Run("umount", dataDir(m))
@@ -219,6 +231,7 @@ func (r Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) 
 
 func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	// runsc has no -t: it gives the process a pty when its stdio is one.
+	// Without the list, exec on the new ID fails, which is all it can do.
 	id, _, _ := r.find(m)
 	argv := r.cmd("exec", "-t", id)
 	if r.GVisor {
