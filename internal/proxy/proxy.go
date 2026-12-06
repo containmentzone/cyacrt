@@ -2,7 +2,9 @@
 // reaches a box only if its Host is one of the hosts of a box exposed with
 // `cyac expose` (see Hosts), and it carries a token that covers that
 // host: one for that named port, its box, or its tenant (see package
-// token). The root domain itself gets a splash page.
+// token). A host exposed as public takes no token at all, and everything
+// but the proxy's own credentials is the box's. The root domain itself
+// gets a splash page.
 //
 // Browsers log in on the root domain (see rootLogin), which keeps the
 // tokens they gave it in its own cookie and hands each host a one-time
@@ -61,6 +63,8 @@ var splash []byte
 type Route struct {
 	// Ports maps names to ports in the box; see Hosts.
 	Ports map[string]int `json:"ports,omitempty"`
+	// Public names take no token: anyone may use them.
+	Public map[string]bool `json:"public_ports,omitempty"`
 }
 
 // Hosts returns the hosts box answers at under domain, with their ports:
@@ -81,9 +85,10 @@ func Host(name, box, domain string) string {
 // Target is where an exposed host goes: a named port on a box's own
 // address.
 type Target struct {
-	Box  string
-	Name string // the port's name
-	Addr netip.AddrPort
+	Box    string
+	Name   string // the port's name
+	Addr   netip.AddrPort
+	Public bool // takes no token
 }
 
 // Table is the daemon's list of exposed hosts, from the routes, the conf
@@ -126,7 +131,7 @@ func (t *Table) Reload() error {
 			continue
 		}
 		for pname, port := range r.Ports {
-			hosts[Host(pname, name, t.Domain)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port))}
+			hosts[Host(pname, name, t.Domain)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
 		}
 	}
 	t.mu.Lock()
@@ -144,12 +149,14 @@ func (t *Table) Lookup(host string) (Target, bool) {
 }
 
 // Exposed is what the proxy knows of an exposed host: what it is, for
-// matching tokens against, and the port behind it, which keeps
-// connections to an old port out of the pool when it changes.
+// matching tokens against, whether it takes none, and the port behind
+// it, which keeps connections to an old port out of the pool when it
+// changes.
 type Exposed struct {
 	Tenant string `json:"tenant"`
 	Box    string `json:"box"`
 	Name   string `json:"name"`
+	Public bool   `json:"public,omitempty"`
 	Port   uint16 `json:"port"`
 }
 
@@ -172,7 +179,7 @@ func (t *Table) state() (State, error) {
 	st := State{Hosts: map[string]Exposed{}}
 	t.mu.RLock()
 	for h, tg := range t.hosts {
-		st.Hosts[h] = Exposed{Tenant: token.DefaultTenant, Box: tg.Box, Name: tg.Name, Port: tg.Addr.Port()}
+		st.Hosts[h] = Exposed{Tenant: token.DefaultTenant, Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
 	}
 	t.mu.RUnlock()
 	if t.Tokens == nil {
@@ -407,6 +414,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.Public {
+		// An old per-host login link carries a token in its query: the
+		// root takes it, so the box never sees it.
+		if r.URL.Path == loginPath && r.URL.Query().Has("token") {
+			s.hostLogin(w, r, h)
+			return
+		}
+		// Nothing else here is ours, the login path included, but a token
+		// of ours in Authorization still isn't the box's.
+		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
+		return
+	}
 	if r.URL.Path == loginPath {
 		s.hostLogin(w, r, h)
 		return
@@ -434,7 +453,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
+	s.forward(w, r, h, ours)
+}
 
+// forward passes r on to host h, without our credentials: the cookie,
+// our headers, and Authorization if ours says it holds one of our tokens.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, h Exposed, ours bool) {
 	rp := &httputil.ReverseProxy{
 		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -490,6 +514,10 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		e, ok := s.lookup(to)
 		if !ok {
 			http.Error(w, "unknown host", http.StatusNotFound)
+			return
+		}
+		if e.Public { // takes no token: no ticket for the box to see
+			http.Redirect(w, r, "https://"+to+next, http.StatusSeeOther)
 			return
 		}
 		h = &e

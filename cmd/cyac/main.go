@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
@@ -56,11 +57,13 @@ const usage = `usage: cyac <command> [args]
   stop <name>
   shell [--root] <name> [cmd...] (default: bash -l, as the image's login user)
   console <name>                attach to the console; Ctrl-] or Enter ~ . detaches
-  expose <name> [<pname>=<port>...]
+  expose [--public] <name> [<pname>=<port>...]
                                 serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
-                                on top of the image's cyac.nullvoid.space/expose.<pname>=<port>
-                                labels; a host takes any token that covers it
-  unexpose <name>
+                                along with the image's cyac.nullvoid.space/expose.<pname>=<port>
+                                labels; ports exposed before stay. A host takes
+                                any token that covers it; with --public, the
+                                ports given take none, without it they take one
+  unexpose <name> [<pname>...]  stop serving those ports (default: all)
   token ls [<box> [<pname>]]    tokens that open a box's hosts, or one of them
                                 (default: all), with their login links
   token create [--expires <in>] [--note <text>] (--tenant | <box> [<pname>])
@@ -229,7 +232,11 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			if r := b.Route; r != nil {
 				var hosts []string
 				for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
-					hosts = append(hosts, fmt.Sprintf("%s→:%d", h, r.Hosts[h]))
+					host := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
+					if slices.Contains(r.Public, h) {
+						host += "(public)"
+					}
+					hosts = append(hosts, host)
 				}
 				route = strings.Join(hosts, " ")
 			}
@@ -261,6 +268,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		return c.Console(parse(fs, args, 1)[0])
 
 	case "expose":
+		public := fs.Bool("public", false, "the ports given take no token: anyone may use them")
 		pos := positional(fs, args)
 		if len(pos) < 1 {
 			fmt.Fprint(os.Stderr, usage)
@@ -279,7 +287,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			ports[name] = port
 		}
 		var e api.Exposed
-		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports}, &e); err != nil {
+		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports, Public: *public}, &e); err != nil {
 			return err
 		}
 		printExposed(e)
@@ -293,7 +301,13 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		return tokenCmd(c, args[0], args[1:])
 
 	case "unexpose":
-		return c.Do("DELETE", "/v1/boxes/"+parse(fs, args, 1)[0]+"/route", nil, nil)
+		pos := positional(fs, args)
+		if len(pos) < 1 {
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
+		}
+		q := url.Values{"port": pos[1:]}
+		return c.Do("DELETE", "/v1/boxes/"+pos[0]+"/route?"+q.Encode(), nil, nil)
 
 	case "reseed":
 		force := fs.Bool("force", false, "reseed even if the image is the same")
@@ -615,7 +629,10 @@ func printExposed(e api.Exposed) {
 	bare := false
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		fmt.Printf("https://%s → :%d", h, e.Hosts[h].Port)
-		if e.Hosts[h].Tokens == 0 {
+		switch {
+		case e.Hosts[h].Public:
+			fmt.Print("  (public: takes no token, anyone may use it)")
+		case e.Hosts[h].Tokens == 0:
 			fmt.Print("  (no token opens it yet)")
 			bare = true
 		}
