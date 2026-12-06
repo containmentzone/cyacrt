@@ -442,6 +442,19 @@ func TestPublic(t *testing.T) {
 			t.Errorf("%s: %d %q, want %q", path, w.Code, w.Body, want)
 		}
 	}
+
+	// An old login link's token goes to the root, not the box, and the
+	// root sends a login straight on, without a ticket.
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+loginPath+"?token=all", nil))
+	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "https://boxes.example.com"+loginPath+"?") {
+		t.Errorf("old login link: %d %q", w.Code, loc)
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+loginPath+"?token=all&to=site.b.boxes.example.com&next=/x%3Fy", nil))
+	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || loc != "https://site.b.boxes.example.com/x?y" {
+		t.Errorf("root login to a public host: %d %q", w.Code, loc)
+	}
 }
 
 // A token opens what its scope covers, while it lives.

@@ -415,8 +415,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.Public {
-		// Nothing here is ours, the login path included, but a token of
-		// ours in Authorization still isn't the box's.
+		// An old per-host login link carries a token in its query: the
+		// root takes it, so the box never sees it.
+		if r.URL.Path == loginPath && r.URL.Query().Has("token") {
+			s.hostLogin(w, r, h)
+			return
+		}
+		// Nothing else here is ours, the login path included, but a token
+		// of ours in Authorization still isn't the box's.
 		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
 		return
 	}
@@ -508,6 +514,10 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		e, ok := s.lookup(to)
 		if !ok {
 			http.Error(w, "unknown host", http.StatusNotFound)
+			return
+		}
+		if e.Public { // takes no token: no ticket for the box to see
+			http.Redirect(w, r, "https://"+to+next, http.StatusSeeOther)
 			return
 		}
 		h = &e
