@@ -246,7 +246,13 @@ nothing. On top of those it exposes the image's default ports, from labels
 same name. The root domain is the required `--domain` of both the daemon
 and the proxy, and one
 wildcard record, `*.<root domain>`, covers every host. Running `expose`
-again replaces the box's ports. The root domain itself answers
+again adds the ports it gives, or changes them, and leaves the box's
+other ports as they are; `cyac unexpose <box> <name>...` removes ports,
+and `cyac unexpose <box>` all of them. With `--public`, every port that
+`expose` gives is public: it takes no token, and anyone who finds the
+host may use it, so the proxy leaves everything to the box but its own
+credentials, which it still strips. Giving a port again without
+`--public` makes it private. The root domain itself answers
 `/` with a splash page; a request for any other host or path gets a 404.
 
 **Box info.** A running box finds its own names and exposed hosts in
@@ -264,7 +270,7 @@ every minute (a VM that reboots in place starts with an empty `/run`), so
 it follows changes without a restart. It holds no tokens. `ports` is empty
 until the box is exposed.
 
-**Tokens.** Every request needs a token that covers its host, in
+**Tokens.** Every request to a host that isn't public needs a token that covers its host, in
 `X-Cyac-Authorization: Bearer` (or exe.dev's `X-Exedev-Authorization`), as
 `Authorization: Bearer` or a basic-auth password, or as a cookie. An
 `Authorization` header that isn't a token for the host is left for the
@@ -277,7 +283,7 @@ token create --tenant` makes one, which expires in 90 days unless
 it's for. `cyac token ls [<box> [<name>]]` lists the tokens that open
 those hosts, each with its secret, a login link and the hosts it opens
 now; `cyac token expire <id> [<in>]` stops one working (it stays listed),
-and `cyac token rm <id>` removes it. `unexpose` removes the box's port tokens with its route; its box and tenant tokens stay. The daemon keeps them in sqlite at
+and `cyac token rm <id>` removes it. `unexpose` removes the port tokens of the ports it removes; its box and tenant tokens stay. The daemon keeps them in sqlite at
 `$CYAC_DIR/tokens.db` (root's, 0600), in plain (a `format` column leaves
 room to hash them later); the proxy only ever gets their SHA-256. Tokens
 made before the token store are not carried over: make new ones with
@@ -427,10 +433,11 @@ cyac ls
 cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
 cyac expose web app=8000           # https://app.web.… and the image's defaults
+cyac expose --public web site=8788 # https://site.web.… takes no token; app stays
 cyac token create web --note laptop  # a token for every port of web; prints its login link
 cyac token ls web                   # the tokens that open web, with their links
 cyac token rm 3
-cyac unexpose web
+cyac unexpose web site              # just site; `cyac unexpose web` removes all
 cyac stop web
 ```
 

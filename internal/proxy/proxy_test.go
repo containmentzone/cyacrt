@@ -65,7 +65,7 @@ func TestTable(t *testing.T) {
 	if err := SaveRoute(routes, "a", &Route{Ports: map[string]int{"web": 8080}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000}}); err != nil {
+	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000}, Public: map[string]bool{"ui": true}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := SaveRoute(routes, "gone", &Route{Ports: map[string]int{"web": 80}}); err != nil {
@@ -92,7 +92,7 @@ func TestTable(t *testing.T) {
 	}
 	for host, port := range map[string]int{"ui.b.boxes.example.com": 80, "api.b.boxes.example.com": 3000} {
 		tg, ok := s.Lookup(host)
-		if !ok || int(tg.Addr.Port()) != port || tg.Addr.Addr().String() != "10.42.0.4" {
+		if !ok || int(tg.Addr.Port()) != port || tg.Addr.Addr().String() != "10.42.0.4" || tg.Public != (port == 80) {
 			t.Errorf("%s: %+v, %v", host, tg, ok)
 		}
 	}
@@ -400,6 +400,46 @@ func TestUnavailablePage(t *testing.T) {
 		body := w.Body.String()
 		if w.Code != 502 || strings.Contains(body, "Neural link severed") != c.page || strings.Contains(body, `http-equiv="refresh"`) != c.retry {
 			t.Errorf("%s %s: %d\n%s", c.method, c.dest, w.Code, body)
+		}
+	}
+}
+
+// A public host lets anyone in, from anywhere, the login path included,
+// and hands the box its own Authorization header. Our tokens and cookie
+// never reach it.
+func TestPublic(t *testing.T) {
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie(cookieName); err == nil {
+			t.Error("box got the proxy cookie")
+		}
+		io.WriteString(w, r.URL.Path+" "+r.Header.Get("Authorization"))
+	}))
+	defer box.Close()
+	hosts := map[string]Exposed{"site.b.boxes.example.com": {Tenant: token.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
+	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(),
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		},
+	}
+	for path, hdr := range map[string]map[string]string{
+		"/":             nil,
+		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
+		"/ours":         {"Authorization": "Bearer all"},
+		loginPath:       nil,
+		"/with-cookie/": {"Cookie": cookieName + "=all"},
+	} {
+		r := httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil)
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		want := path + " " + hdr["Authorization"]
+		if path == "/ours" {
+			want = path + " "
+		}
+		if w.Code != 200 || w.Body.String() != want {
+			t.Errorf("%s: %d %q, want %q", path, w.Code, w.Body, want)
 		}
 	}
 }

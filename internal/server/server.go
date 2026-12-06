@@ -159,6 +159,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if rt, ok := routes[name]; ok {
 			v.Route = &api.Route{Hosts: proxy.Hosts(name, s.Domain, rt)}
+			for _, n := range slices.Sorted(maps.Keys(rt.Public)) {
+				v.Route.Public = append(v.Route.Public, proxy.Host(n, name, s.Domain))
+			}
 		}
 		out = append(out, v)
 	}
@@ -302,16 +305,27 @@ func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
 	reply(w, s.exposed(name, route), err)
 }
 
-// addRoute exposes the image's default ports and req's on top, replacing
-// any earlier route.
+// addRoute adds req's ports to the box's route, or changes them, and
+// leaves the route's other ports as they were. The ports req names are
+// public if req.Public says so, private if not. The image's default
+// ports join the route if it doesn't have them yet.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
 	}
+	if req.Public && len(req.Ports) == 0 {
+		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
+	}
+	routes, err := proxy.LoadRoutes(s.Routes)
+	if err != nil {
+		return nil, err
+	}
+	old := routes[name]
 	ports := map[string]int{}
 	if img := s.Run.Image(conf.KindBox, name); img != nil {
 		maps.Copy(ports, img.Expose)
 	}
+	maps.Copy(ports, old.Ports)
 	maps.Copy(ports, req.Ports)
 	if len(ports) == 0 {
 		return nil, errors.New("no ports given, and the image exposes none")
@@ -331,22 +345,26 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
-	// Ports it no longer has lose their tokens first, so a failure here
-	// leaves the old route to try again with.
-	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(ports))); err != nil {
-		return nil, err
+	public := map[string]bool{}
+	maps.Copy(public, old.Public)
+	for n := range req.Ports {
+		if req.Public {
+			public[n] = true
+		} else {
+			delete(public, n)
+		}
 	}
-	route := &proxy.Route{Ports: ports}
+	route := &proxy.Route{Ports: ports, Public: public}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
 	}
-	slog.Info("exposed route", "box", name, "ports", ports)
+	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
 	go s.SyncBoxInfo()
 	return route, s.RoutesChanged()
 }
 
 // exposed is what expose answers: every host, with how many live tokens
-// open it.
+// open it, and whether it takes none.
 func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	if r == nil {
 		return nil
@@ -354,7 +372,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	toks, _ := s.Tokens.List()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for n, port := range r.Ports {
-		h := api.Host{Port: port}
+		h := api.Host{Port: port, Public: r.Public[n]}
 		for _, t := range toks {
 			if t.Live(time.Now()) && t.Covers(token.DefaultTenant, name, n) {
 				h.Tokens++
@@ -365,28 +383,48 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	return e
 }
 
+// unexpose removes the ports named in ?port= from the box's route, with
+// their port tokens, or the whole route if none are named.
 func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := r.PathValue("name")
+	reply(w, struct{}{}, s.removePorts(name, r.URL.Query()["port"]))
+}
+
+func (s *Server) removePorts(name string, names []string) error {
 	routes, err := proxy.LoadRoutes(s.Routes)
-	if err == nil {
-		if _, ok := routes[name]; !ok {
-			err = fmt.Errorf("%s is not exposed", name)
+	if err != nil {
+		return err
+	}
+	route, ok := routes[name]
+	if !ok {
+		return fmt.Errorf("%s is not exposed", name)
+	}
+	for _, n := range names {
+		if _, ok := route.Ports[n]; !ok {
+			return fmt.Errorf("%s has no port named %q", name, n)
 		}
+		delete(route.Ports, n)
+		delete(route.Public, n)
 	}
-	if err == nil { // tokens first, so a failure leaves the route to retry with
-		err = s.dropPortTokens(name, nil)
+	if len(names) == 0 {
+		clear(route.Ports)
 	}
-	if err == nil {
-		err = proxy.SaveRoute(s.Routes, name, nil)
+	// Tokens first, so a failure leaves the route to try again with.
+	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(route.Ports))); err != nil {
+		return err
 	}
-	if err == nil {
-		slog.Info("removed route", "box", name)
-		err = s.RoutesChanged()
-		go s.SyncBoxInfo()
+	saved := &route
+	if len(route.Ports) == 0 {
+		saved = nil
 	}
-	reply(w, struct{}{}, err)
+	if err := proxy.SaveRoute(s.Routes, name, saved); err != nil {
+		return err
+	}
+	slog.Info("unexposed", "box", name, "ports", names, "left", slices.Sorted(maps.Keys(route.Ports)))
+	go s.SyncBoxInfo()
+	return s.RoutesChanged()
 }
 
 // command returns a command that runs args inside the running box; start

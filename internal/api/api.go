@@ -74,7 +74,8 @@ const (
 )
 
 type Route struct {
-	Hosts map[string]int `json:"hosts"` // host → port in the box
+	Hosts  map[string]int `json:"hosts"`            // host → port in the box
+	Public []string       `json:"public,omitempty"` // hosts that take no token
 }
 
 // BoxInfo is what a running box learns about itself, in
@@ -95,11 +96,17 @@ type BoxPort struct {
 	URL  string `json:"url"`
 }
 
-// Expose replaces the box's route. Each named port answers at
-// <name>.<box>.<root domain>.
-// Ports go on top of the image's default exposes (see box.Box.Expose).
+// Expose adds ports to the box's route, or changes them; the route's
+// other ports stay as they are (DELETE the route, with ?port=<name>, to
+// remove ports). Each named port answers at <name>.<box>.<root domain>.
+// The image's default exposes (see box.Box.Expose) join the route if it
+// doesn't have them yet.
+//
+// Public makes every port in Ports take no token at all: anyone may use
+// them. Without it, they take a token again.
 type Expose struct {
-	Ports map[string]int `json:"ports"`
+	Ports  map[string]int `json:"ports"`
+	Public bool           `json:"public,omitempty"`
 }
 
 // Exposed answers Expose.
@@ -107,11 +114,12 @@ type Exposed struct {
 	Hosts map[string]Host `json:"hosts"`
 }
 
-// Host is one exposed host: the port in the box, and how many live
-// tokens open it.
+// Host is one exposed host: the port in the box, how many live tokens
+// open it, and whether it takes none.
 type Host struct {
-	Port   int `json:"port"`
-	Tokens int `json:"tokens"`
+	Port   int  `json:"port"`
+	Tokens int  `json:"tokens"`
+	Public bool `json:"public,omitempty"`
 }
 
 // Token opens exposed hosts: every one of a tenant's boxes, or one box
